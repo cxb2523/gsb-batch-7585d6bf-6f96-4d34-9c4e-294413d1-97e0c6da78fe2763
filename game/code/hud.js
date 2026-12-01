@@ -29,11 +29,9 @@ function createUI()
     buttonClassic.onClick = ()=>
     {
         sound_select.play();
-        titleScreen = 0;
-        gameMode = 0;
-        gameStart();
+        startNewGame(0);
     }
-  
+
     pos.x += buttonSize.x + spaceing;
     uiMenu.addChild(buttonRemix = new UIButton(pos, buttonSize, 'Remix'));
     buttonRemix.addChild(uiTextBestTimeRemix = new UIText(buttonInfoOffset, buttonInfoSize));
@@ -43,9 +41,7 @@ function createUI()
             return;
 
         sound_select.play();
-        titleScreen = 0;
-        gameMode = 1;
-        gameStart();
+        startNewGame(1);
     }
 
     pos.x = startPosX;
@@ -54,18 +50,17 @@ function createUI()
     buttonContinue.addChild(uiTextContinueIsland = new UIText(buttonInfoOffset, buttonInfoSize));
     buttonContinue.onClick = ()=>
     {
-        if (saveData.lastMode < 0)
+        // No valid snapshot (missing or corrupted save) -> classic new game
+        if (!getContinueSnapshot())
+        {
+            buttonClassic.onClick();
             return;
+        }
 
         sound_select.play();
-        titleScreen = 0;
-        gameMode = saveData.lastMode;
-        worldSeedContinue = saveData.lastSeed;
-        gameStart();
-        player.pos.x = saveData.lastIsland * islandDistance-30;
-        player.pos.y = -20;
-        boostIslandID = worldSeedContinue = 0;
-        activeIslandID = saveData.lastIsland;
+        // Restores mode/seed/island/countdown as one snapshot and places the
+        // player and counters in a consistent first-frame state.
+        startContinueGame();
     }
 
     pos.x += buttonSize.x + spaceing;
@@ -336,8 +331,9 @@ function updateGameUI()
 
     // update menu visibility
     uiMenu.visible = titleScreen && !storeMode && !attractMode;
-    buttonContinue.disabled = saveData.lastMode < 0; // only show continue if have a save
-    buttonRemix.disabled = !saveData.remixUnlocked; // only show continue if have a save
+    const continueSnapshot = getContinueSnapshot();
+    buttonContinue.disabled = !continueSnapshot; // only enable with a valid snapshot
+    buttonRemix.disabled = !saveData.remixUnlocked; // only show remix if unlocked
 
     // update store
     uiStore.visible = storeMode;
@@ -353,10 +349,11 @@ function updateGameUI()
     uiTextBestTimeRemix.text = bestTimeRemix ? 'Best ' + formatTimeString(bestTimeRemix) : '';
     buttonRemix.textOffset = bestTimeRemix ? textOffset : vec2();
 
-    // continue island
-    const hasContinue = saveData.lastMode >= 0;
-    uiTextContinueIsland.text = hasContinue ? `${saveData.lastMode ? 'Remix' : 'Classic'} ${saveData.lastIsland+1}` : '';
-    buttonContinue.textOffset = hasContinue ? textOffset : vec2();
+    // continue island label from the validated snapshot
+    uiTextContinueIsland.text = continueSnapshot
+        ? `${continueSnapshot.mode ? 'Remix' : 'Classic'} ${continueSnapshot.island+1}`
+        : '';
+    buttonContinue.textOffset = continueSnapshot ? textOffset : vec2();
 }
 
 ///////////////////////////////////////////////////////////////////////////////

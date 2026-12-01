@@ -14,6 +14,8 @@ const playerSpaceBelow = 19;
 const maxHeight = 20;
 const defaultWorldSeed = 13;
 const winTimeFlyAway = 6;
+// how far past a saved island's start the cat resumes (past the landing fade)
+const continueSpawnOffset = 25;
 
 // game variables
 let lowResMode=0;
@@ -27,6 +29,7 @@ let titleScreen;
 let attractMode;
 let gameMode;
 let gameContinued;
+let continueSnapshot; // validated save snapshot currently restored (null for a fresh run)
 let gameTimer = new Timer;
 let islandTimer = new Timer;
 let gameOverTimer = new Timer;
@@ -59,22 +62,75 @@ let hideHud;
 
 ///////////////////////////////////////////////////////////////////////////////
 
-function gameStart(isTitleScreen)
+// Start a brand new run of the given mode. All continue state is cleared so
+// the run participates in normal distance/time records again.
+function startNewGame(mode=0)
+{
+    titleScreen = 0;
+    gameMode = mode;
+    gameStart(0);
+}
+
+// Restore the full continue chain from the validated save snapshot.
+// Returns false when no usable snapshot exists (caller falls back to classic).
+function startContinueGame()
+{
+    const snapshot = getContinueSnapshot();
+    if (!snapshot)
+        return false;
+
+    titleScreen = 0;
+    gameMode = snapshot.mode;
+    gameStart(0, snapshot);
+    return true;
+}
+
+function gameStart(isTitleScreen=0, restore=null)
 {
     paused = 0; // unpause at start
     engineObjectsDestroy();
+
+    // A restore snapshot is only honored for an explicit Continue start.
+    // Every other entry (title boot, Classic/Remix, R, Escape, game over)
+    // starts an ordinary new run and must clear any continue state.
+    const canRestore = restore &&
+        (restore.mode === 0 || restore.mode === 1) &&
+        Number.isInteger(restore.island) && restore.island >= 1 &&
+        restore.island <= islandCount-1 &&
+        Number.isInteger(restore.seed) && Number.isFinite(restore.timeLeft);
+    const snapshot = canRestore ? restore : null;
+    continueSnapshot = snapshot;
+    const continuing = !!snapshot && !isTitleScreen;
 
     if (quickStart)
         gameMode = 0;
 
     // settings
     titleScreen = quickStart || testAutoplay ? 0 : isTitleScreen;
-    timeLeft = 30;
-    activeIslandID = boostIslandID = newDistanceRecord = lastWinTime = 0;
+    newDistanceRecord = lastWinTime = 0;
     if (enhancedMode)
         newTimeRecord = 0;
     if (testAutoplay)
         gameMode = 1; // remix mode
+
+    // Reset every run counter, then apply the restored snapshot as one
+    // consistent state (mode/seed/island/countdown come from the same save).
+    if (continuing)
+    {
+        gameMode = snapshot.mode;
+        worldSeedContinue = snapshot.seed; // consumed by the World constructor
+        timeLeft = snapshot.timeLeft;
+        activeIslandID = snapshot.island;
+    }
+    else
+    {
+        // fresh run: never inherit a stale continue seed or island counters
+        worldSeedContinue = 0;
+        timeLeft = 30;
+        activeIslandID = 0;
+    }
+    boostIslandID = 0; // aligned to the spawn position after the player is placed
+    gameContinued = continuing; // suppresses best distance/time record writes
 
     // create objects
     cameraPos = vec2();
@@ -86,21 +142,46 @@ function gameStart(isTitleScreen)
             menuCats[i] = new Player(i, isMenuCat);
     }
     gameTimer.set();       // total time playing since game start
-    islandTimer.set();     // total time in this island
+    islandTimer.set();     // total time in this island (shows the Island banner)
     gameOverTimer.unset(); // time in game over screen
     winTimer.unset();      // time in win screen
-    gameContinued = !!worldSeedContinue; // set if continuing from a save
 
     // start in attract mode if title screen
     attractMode = titleScreen && !testTitleScreen && !testStore && !testAutoplay;
     if (!testStore)
         storeMode = 0;
 
-    world = new World;
+    world = new World;     // rebuilds terrain from the restored seed
     player = new Player(saveData.selectedCatType);
+
+    if (continuing)
+    {
+        // Put the cat at a reasonable start of the saved island, just past the
+        // landing fade-in so getIsland(player.pos.x) matches the saved id.
+        const spawnX = snapshot.island*islandDistance + continueSpawnOffset;
+        player.pos.x = spawnX;
+        player.pos.y = getGroundHeight(spawnX) + player.size.y/2;
+        player.lastPosTail = player.pos.copy(); // avoid a tail inertia spike
+
+        // Initialize the advancement counters to exactly what the per-frame
+        // formulas would compute at this position, so the first frame does
+        // not re-trigger island entry or the end-of-island boost.
+        activeIslandID = snapshot.island;
+        boostIslandID = (player.pos.x + 70)/islandDistance | 0;
+    }
 
     // fix camera still being in old place causing objects to despawn!
     updateCamera();
+
+    if (continuing)
+    {
+        // Re-base pickup spawning just behind the restored camera instead of
+        // materializing every pickup from island 0 up to the checkpoint.
+        const camHalfWidth = getCameraSize().x/2 + 4;
+        world.trackSpawnedIndex = Math.max(0,
+            Math.floor((cameraPos.x - camHalfWidth - 10)*trackResolution));
+        worldSeedContinue = 0; // seed has been consumed by the World
+    }
     musicStart();
 }
 
@@ -156,11 +237,11 @@ function gameUpdate()
             attractMode = 0;
         if (keyWasPressed('Space'))
         {
-            // start game, continue if possible
-            if (saveData.lastMode < 0)
-                buttonClassic.onClick();
-            else
+            // start game, continue from a valid snapshot if one exists
+            if (getContinueSnapshot())
                 buttonContinue.onClick();
+            else
+                buttonClassic.onClick();
         }
         if (keyWasPressed('Escape'))
         {
@@ -180,21 +261,9 @@ function gameUpdate()
         if (keyWasPressed('KeyR') && !gameOverTimer.isSet() && !winTimer.isSet())
         {
             sound_gameOver.play();
-            /*if (enhancedMode && gameContinued)
-            {
-                // continue from save
-                worldSeedContinue = saveData.lastSeed;
-                gameStart();
-                player.pos.x = saveData.lastIsland * islandDistance-30;
-                player.pos.y = -20;
-                boostIslandID = worldSeedContinue = 0;
-                activeIslandID = saveData.lastIsland;
-            }
-            else*/
-            {
-                // restart
-                gameStart();
-            }
+            // Restart as an ordinary new run. gameStart() clears the continue
+            // snapshot and seed override, so record tracking works again.
+            gameStart();
         }
         
         if (gameOverTimer.isSet())
@@ -280,10 +349,12 @@ function gameUpdate()
 
                     if (activeIslandID > 0)
                     {
-                        // save last game mode to continue from
+                        // save the continue snapshot: mode, world seed, island
+                        // and the countdown right after the island time bonus
                         saveData.lastMode = gameMode;
                         saveData.lastSeed = worldSeed;
                         saveData.lastIsland = activeIslandID;
+                        saveData.lastTimeLeft = timeLeft;
                         writeSaveData();
                     }
                 }
@@ -542,30 +613,94 @@ function setPaused(_paused=1, playSound=1)
 const saveName = 'L1ttl3Paws';
 let saveData;
 
+function parseSaveNumber(value, fallback, integer=false)
 {
-    // read save data
-    saveData = JSON.parse(localStorage[saveName] || '{}');
-    saveData.coins = parseInt(saveData.coins) || 0;
-    saveData.lastMode = parseInt(saveData.lastMode);
-    if (!(saveData.lastMode > -1))
+    const n = integer ? parseInt(value) : parseFloat(value);
+    return Number.isFinite(n) ? n : fallback;
+}
+
+// Read and normalize the save. A missing or corrupted save (bad JSON,
+// unexpected shape, unavailable storage) must never throw or lock the game;
+// callers fall back to the classic mode new game defaults.
+function loadSaveData()
+{
+    let data = {};
+    try
+    {
+        const raw = localStorage.getItem(saveName);
+        if (raw)
+        {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object')
+                data = parsed;
+        }
+    }
+    catch (error)
+    {
+        console.warn(gameName + ': invalid save data, starting with defaults', error);
+        data = {};
+    }
+
+    saveData = data;
+    saveData.coins = Math.max(0, parseSaveNumber(saveData.coins, 0, true));
+    saveData.lastMode = parseSaveNumber(saveData.lastMode, -1, true);
+    if (saveData.lastMode !== 0 && saveData.lastMode !== 1)
         saveData.lastMode = -1; // -1 means no continue available
-    saveData.lastIsland = parseInt(saveData.lastIsland);
-    saveData.lastSeed = parseInt(saveData.lastSeed);
-    saveData.remixUnlocked = parseInt(saveData.remixUnlocked);
+    saveData.lastIsland = parseSaveNumber(saveData.lastIsland, -1, true);
+    saveData.lastSeed = parseSaveNumber(saveData.lastSeed, NaN, true);
+    saveData.lastTimeLeft = parseSaveNumber(saveData.lastTimeLeft, NaN);
+    saveData.remixUnlocked = parseSaveNumber(saveData.remixUnlocked, 0, true) ? 1 : 0;
     if (enhancedMode)
-        saveData.bestDistanceClassic = parseFloat(saveData.bestDistanceClassic) || 0;
-    saveData.bestTimeClassic = parseFloat(saveData.bestTimeClassic) || 0;
-    saveData.bestTimeRemix = parseFloat(saveData.bestTimeRemix) || 0;
-    saveData.selectedCatType = parseInt(saveData.selectedCatType) || 0;
-    if (!saveData.cats || !saveData.cats.length)
+        saveData.bestDistanceClassic = parseSaveNumber(saveData.bestDistanceClassic, 0);
+    saveData.bestTimeClassic = parseSaveNumber(saveData.bestTimeClassic, 0);
+    saveData.bestTimeRemix = parseSaveNumber(saveData.bestTimeRemix, 0);
+    saveData.selectedCatType = clamp(
+        parseSaveNumber(saveData.selectedCatType, 0, true), 0, catCount-1);
+    if (!Array.isArray(saveData.cats))
         saveData.cats = []; // must be an array
     saveData.cats[0] = 1; // first cat is always unlocked
+    return saveData;
+}
+loadSaveData();
+
+// Validate the single continue snapshot (mode + seed + island + countdown).
+// Returns null when the save has no usable continue, so the title/keyboard
+// paths can fall back to a fresh classic run instead of restoring garbage.
+function getContinueSnapshot()
+{
+    const mode = saveData.lastMode;
+    const island = saveData.lastIsland;
+    const seed = saveData.lastSeed;
+    if (mode !== 0 && mode !== 1)
+        return null;
+    if (!Number.isInteger(island) || island < 1 || island > islandCount-1)
+        return null;
+    if (!Number.isInteger(seed))
+        return null;
+
+    // The checkpoint stores the countdown right after the island time bonus.
+    // Older or hand-made saves may omit it; reconstruct a full island-entry
+    // budget (30s for island 0 plus 20s per reached island).
+    let timeLeft = saveData.lastTimeLeft;
+    if (!Number.isFinite(timeLeft) || timeLeft <= 0)
+        timeLeft = 30 + island*20;
+    timeLeft = clamp(timeLeft, 1, 30 + island*20 + 20);
+
+    return { mode, island, seed, timeLeft };
 }
 
 function writeSaveData()
 {
     //debug && console.log('WRITE SAVE DATA');
-    localStorage.setItem(saveName, JSON.stringify(saveData));
+    try
+    {
+        localStorage.setItem(saveName, JSON.stringify(saveData));
+    }
+    catch (error)
+    {
+        // storage unavailable (private mode / quota): keep playing regardless
+        console.warn(gameName + ': failed to write save data', error);
+    }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
