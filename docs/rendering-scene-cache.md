@@ -55,7 +55,7 @@ new view:
 | **1 present** | cache fresh, zoom unchanged, viewport still inside the 256px margin | **pure blit** of a cache sub-rect | `presentStatic` / `cacheSourceOffset` `:768` |
 | **2 extend** | panned *past* the margin, cache still overlaps | shift pixels + rasterize only the exposed **L-strip** | `extendCache` |
 | **2.5 scaled** | zoom changed mid-gesture, cache covers viewport, ratio ≤ `SCALED_BLIT_MAX_RATIO = 4` | **scaled blit** (browser interpolates) — no raster | `presentStaticScaled` |
-| **2.7 scaled-extend** | zoom-out exposing perimeter, ratio ≥ `SCALED_EXTEND_MIN_RATIO = 0.8` | scale-blit center + rasterize **perimeter strips** only | `extendCacheScaled` / `cacheReuseLayout` |
+| **2.7 scaled-extend** | zoom-out exposing perimeter, ratio ≥ `SCALED_EXTEND_MIN_RATIO = 0.5` and the reuse rect stays on-canvas | scale-blit center + rasterize **perimeter strips** only | `extendCacheScaled` / `cacheReuseLayout` |
 | **3 full** | stale content (edit), big zoom drift, or off-cache jump | **re-rasterize the whole scene** | `renderFullCache` |
 
 Tiers 2.5 / 2.7 are gated on `mode === 'zooming'` (`:964`). So a zoom gesture is **N cheap
@@ -76,9 +76,14 @@ repaints.
   new (lower-zoom) cache, plus the four perimeter strips to redraw. Corners are rounded so the dest
   edge and the strip edge land on the same pixel (else a faint bilinear seam shows in dark themes).
 
-The ratio caps are tuned with explicit perf-vs-blur numbers (`renderer.ts:911`–`:927`): e.g. at
-zoom-out ratio 0.8, ~36% of the cache is perimeter → ~3× faster than a full render (kept as the cap);
-at 0.7 it's ~51% → only ~2× → falls through to tier 3 instead.
+The ratio caps are tuned with explicit perf-vs-blur numbers (`renderer.ts`
+`SCALED_EXTEND_MIN_RATIO`): e.g. at zoom-out ratio 0.9, ~19% of the cache is perimeter → ~5× faster
+than a full render; at 0.8 it's ~36% → ~3×; at 0.7 it's ~51% → ~2×; at 0.5 it's ~75% and the center
+block is a 2× bilinear upscale, so the floor stops there and tier 3 takes over. The floor used to be
+0.8, which left tier 2.7 unreachable — with the 256px margin on an 800×600 viewport, tier 2.5's
+`cacheCoversViewport` already serves every zoom-out down to ratio ≈ 0.758. The 0.5 floor opens a live
+window for all "gentle" zoom-outs (up to 2×); combined zoom + pan that pushes the center rect
+off-canvas is rejected by `cacheReuseLayout(...).valid` and also falls through to tier 3.
 
 ## 6. What keeps the *rare* rasterizations cheap
 

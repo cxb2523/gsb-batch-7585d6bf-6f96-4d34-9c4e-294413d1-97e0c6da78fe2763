@@ -285,6 +285,104 @@ describe('cacheReuseLayout', () => {
     // destX = -10 + 64 = 54.
     expect(r.dest.x).toBe(54)
   })
+
+  test('dest + four strips tile the whole cache with no gap and no overlap', () => {
+    // Seamless-tiling invariant: every cache device pixel belongs to
+    // exactly one region (center dest block or one strip). Asserted via
+    // area sums plus boundary abutment across several ratios so rounding
+    // corners can't quietly open a 1px seam or double-paint a column.
+    const cache = makeCache()
+    const totalArea = cache.widthDevicePx * cache.heightDevicePx
+    for (const viewZ of [0.5, 0.6, 0.73, 0.8, 0.9]) {
+      const r = cacheReuseLayout(cache, makeView({ camZ: viewZ }))
+      expect(r.valid).toBe(true)
+      const { dest, strips } = r
+      const tiled =
+        dest.w * dest.h +
+        strips.top.w * strips.top.h +
+        strips.bottom.w * strips.bottom.h +
+        strips.left.w * strips.left.h +
+        strips.right.w * strips.right.h
+      expect(tiled).toBe(totalArea)
+
+      // Abutment on every side: strips begin exactly where dest ends.
+      expect(strips.top.y + strips.top.h).toBe(dest.y)
+      expect(strips.bottom.y).toBe(dest.y + dest.h)
+      expect(strips.left.x + strips.left.w).toBe(dest.x)
+      expect(strips.right.x).toBe(dest.x + dest.w)
+      // Horizontal strips span the full cache width; vertical strips
+      // span exactly the dest height so corners are painted once.
+      expect(strips.top.w).toBe(cache.widthDevicePx)
+      expect(strips.bottom.w).toBe(cache.widthDevicePx)
+      expect(strips.left.h).toBe(dest.h)
+      expect(strips.right.h).toBe(dest.h)
+      expect(strips.left.y).toBe(dest.y)
+      expect(strips.right.y).toBe(dest.y)
+    }
+  })
+
+  test('all layout rects are integer device pixels at every ratio', () => {
+    // The renderer feeds these rects straight to drawImage / clip rects;
+    // fractional boundaries would antialias the center-blit edge and the
+    // strip-rasterization edge at different sub-pixel offsets (a seam).
+    const rects = (r: ReturnType<typeof cacheReuseLayout>) => [
+      r.dest,
+      r.strips.top,
+      r.strips.bottom,
+      r.strips.left,
+      r.strips.right,
+    ]
+    for (const viewZ of [0.51, 0.66, 0.73, 0.84, 0.97]) {
+      const r = cacheReuseLayout(makeCache(), makeView({ camZ: viewZ }))
+      for (const rect of rects(r)) {
+        for (const v of Object.values(rect)) expect(Number.isInteger(v)).toBe(true)
+      }
+    }
+  })
+
+  test('zoom + pan invalid in every direction: any dest edge off-cache sets valid=false', () => {
+    // Fallback condition: the renderer must never scale-blit a rect that
+    // leaves the cache canvas. Check both horizontal directions and the
+    // vertical axis, including a case where dest is still positive but
+    // overflows the right/bottom edge.
+    const farRight = cacheReuseLayout(makeCache(), makeView({ camX: 1000, camZ: 0.5 }))
+    expect(farRight.valid).toBe(false)
+    const farLeft = cacheReuseLayout(makeCache(), makeView({ camX: -1000, camZ: 0.5 }))
+    expect(farLeft.valid).toBe(false)
+    const farDown = cacheReuseLayout(makeCache(), makeView({ camY: 1000, camZ: 0.5 }))
+    expect(farDown.valid).toBe(false)
+    const farUp = cacheReuseLayout(makeCache(), makeView({ camY: -1000, camZ: 0.5 }))
+    expect(farUp.valid).toBe(false)
+
+    // Right-edge overflow without a negative origin: pan right at a mild
+    // ratio until destX + destW crosses the cache width.
+    const overflow = cacheReuseLayout(makeCache(), makeView({ camX: -500, camZ: 0.9 }))
+    expect(overflow.dest.x).toBeGreaterThanOrEqual(0)
+    expect(overflow.dest.x + overflow.dest.w).toBeGreaterThan(makeCache().widthDevicePx)
+    expect(overflow.valid).toBe(false)
+  })
+
+  test('mild pan keeps the center block on-cache: valid=true with offset strips', () => {
+    // The on-cache counterpart of the fallback test — a small pan shifts
+    // the dest rect and rebalances the side strips but stays valid, so
+    // the renderer can still take the reuse path instead of a full paint.
+    const r = cacheReuseLayout(makeCache(), makeView({ camX: 40, camY: 20, camZ: 0.7 }))
+    expect(r.valid).toBe(true)
+    expect(r.dest.x).toBeGreaterThan(0)
+    expect(r.strips.left.w).toBeGreaterThan(0)
+    expect(r.strips.right.w).toBeGreaterThan(0)
+    expect(r.strips.top.h).toBeGreaterThan(0)
+    expect(r.strips.bottom.h).toBeGreaterThan(0)
+    // Tiling still holds after the offset.
+    const totalArea = makeCache().widthDevicePx * makeCache().heightDevicePx
+    const tiled =
+      r.dest.w * r.dest.h +
+      r.strips.top.w * r.strips.top.h +
+      r.strips.bottom.w * r.strips.bottom.h +
+      r.strips.left.w * r.strips.left.h +
+      r.strips.right.w * r.strips.right.h
+    expect(tiled).toBe(totalArea)
+  })
 })
 
 describe('zoomExtendRatioInBounds', () => {

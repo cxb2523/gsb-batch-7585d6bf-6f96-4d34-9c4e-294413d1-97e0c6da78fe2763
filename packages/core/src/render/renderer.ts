@@ -1016,21 +1016,31 @@ export const createRenderer = (opts: RendererOptions): Renderer => {
 
   /**
    * Min zoom-out ratio for the scaled-extend tier (tier 2.7). Below
-   * this, the bilinear blur over the dest rect is pronounced enough
-   * that the visible seam between the blurred center and the crisp
-   * perimeter strip becomes noticeable (especially in dark themes —
-   * a bilinear average between a bright node-edge pixel and the dark
-   * background pixel creates a medium-gray pixel right at the dest
-   * rect's edge, reading as a faint bright line against the dark
-   * surround). Above this ratio, the scale factor is mild enough
-   * (≤ 1.25×) that the blur is imperceptible. The trade-off vs the
-   * perf win:
-   *   ratio 0.9: ~19% of cache is perimeter → ~5× faster than tier 3
-   *   ratio 0.8: ~36% → ~3× faster      (kept as the cap)
-   *   ratio 0.7: ~51% → ~2× faster      (now falls through to tier 3)
-   *   ratio 0.5: ~75% → barely faster   (always falls through)
+   * this, the hybrid is not worth it and the caller falls through to
+   * the tier-3 full re-render:
+   *
+   *   1. Blur — the center block is a bilinear-upscaled copy of the old
+   *      cache. At ratio 0.5 the block is a 2× upscale (pronounced
+   *      softness); below that the soft center vs. crisp perimeter
+   *      seam becomes noticeable in dark themes, even with the integer
+   *      pixel alignment in `cacheReuseLayout`.
+   *
+   *   2. Coverage — the smaller the dest block, the more of the new
+   *      cache is perimeter strip that has to be rasterized anyway.
+   *      Reference perf numbers at the old 0.8 cap:
+   *        ratio 0.9: ~19% of cache is perimeter → ~5× faster than tier 3
+   *        ratio 0.8: ~36% → ~3× faster
+   *        ratio 0.7: ~51% → ~2× faster
+   *        ratio 0.5: ~75% → barely faster, and the blur doubles
+   *
+   * The previous 0.8 floor made the tier unreachable in practice: with
+   * SCENE_CACHE_MARGIN_PX = 256 on an 800×600 viewport, tier 2.5
+   * (`cacheCoversViewport`) already covers every zoom-out down to
+   * ratio ≈ 0.758, so 0.8 never had a live window. 0.5 opens the window
+   * to all "gentle" zoom-outs (up to 2×) while keeping extreme
+   * zoom-outs on the crisp full-render path.
    */
-  const SCALED_EXTEND_MIN_RATIO = 0.8
+  const SCALED_EXTEND_MIN_RATIO = 0.5
 
   /**
    * Static-layer paint entry point. Tiers, cheapest first:
@@ -1039,8 +1049,12 @@ export const createRenderer = (opts: RendererOptions): Renderer => {
    *        shift + repaint the exposed strip, then blit
    *   2.5. cache valid + zoom changed (mid-gesture) + cache still
    *        covers + within ratio cap → blit scaled, no re-rasterize
-   *   3.   otherwise (stale content, big zoom jump, big pan jump) →
-   *        full re-render
+   *   2.7. cache valid + zoom changed (mid-gesture) + zoom-out exposes
+   *        uncached perimeter within the ratio floor → scale-blit the
+   *        old cache into the new cache's center, rasterize only the
+   *        exposed top/bottom/left/right strips, then blit
+   *   3.   otherwise (stale content, big zoom jump, big pan jump, or a
+   *        reuse rect pushed off-canvas by zoom + pan) → full re-render
    */
   const paintStatic = (): void => {
     const camera = store.getCamera()
@@ -1063,7 +1077,10 @@ export const createRenderer = (opts: RendererOptions): Renderer => {
     // user is actively zooming; 2.5 when the existing cache fully
     // covers the new viewport (zoom-in or mild zoom-out within margin),
     // 2.7 when zoom-out exposes uncached perimeter but the existing
-    // center pixels are still usable via scale-blit.
+    // center pixels are still usable via a scale-blit + strip raster.
+    // `layout.valid === false` (zoom + pan pushed the center block
+    // off-canvas) and a ratio outside either bound fall through to the
+    // tier-3 full re-render below.
     if (
       !cacheStale &&
       camera.z !== cacheCamZ &&
@@ -1712,6 +1729,11 @@ export const createRenderer = (opts: RendererOptions): Renderer => {
       unsubFontEpoch()
       unsubMathEpoch()
       assetCache.dispose()
+      if (scaledExtendScratch) {
+        scaledExtendScratch.width = 0
+        scaledExtendScratch.height = 0
+        scaledExtendScratch = null
+      }
       if (cacheSurface) {
         // Drop the backing store so the GPU buffer is freed promptly.
         cacheSurface.canvas.width = 0
