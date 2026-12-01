@@ -1,0 +1,169 @@
+---
+import ThemeToggle from './ThemeToggle.vue';
+import {
+  LOCALE_OPTIONS,
+  landingCopy,
+  localizePath,
+  type Locale,
+} from '../core/i18n';
+import { guideCopy } from '../core/i18n/app';
+
+interface Props {
+  active: 'overview' | 'guide';
+  locale: Locale;
+}
+
+const { active, locale } = Astro.props;
+const copy = landingCopy[locale];
+const gCopy = guideCopy[locale];
+const REPO_URL = 'https://github.com/cuti27/isoPulse';
+---
+
+<header
+  class="relative z-30 flex h-12 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-translucent)] px-4 backdrop-blur-sm sm:px-6"
+>
+  <a href={localizePath('/', locale)} class="flex shrink-0 items-center gap-2.5">
+    <img src="/logo.svg" alt="isoPulse" width="22" height="22" class="h-[22px] w-[22px] shrink-0" />
+    <span class="font-mono-tech text-[13px] font-medium uppercase tracking-[0.12em]">
+      iso<span class="text-[var(--brand-primary)]">Pulse</span>
+    </span>
+    <span class="hidden h-3.5 w-px bg-[var(--border-subtle)] xl:block" aria-hidden="true"></span>
+    <span
+      class="hidden font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)] xl:block"
+    >
+      {copy.tagline}
+    </span>
+  </a>
+
+  <nav
+    class="hidden items-center gap-4 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-secondary)] lg:flex xl:gap-5"
+    aria-label={locale === 'es' ? 'Principal' : 'Primary'}
+  >
+    <a
+      href={localizePath('/', locale)}
+      aria-current={active === 'overview' ? 'page' : undefined}
+      class:list={[
+        'flex items-center gap-1.5 transition-colors duration-[120ms] ease-out',
+        active === 'overview' ? 'text-[var(--text-primary)]' : 'hover:text-[var(--text-primary)]',
+      ]}
+    >
+      {
+        active === 'overview' && (
+          <span class="h-1 w-1 rounded-full bg-[var(--brand-primary)]" aria-hidden="true" />
+        )
+      }
+      {copy.nav.overview}
+    </a>
+    <a
+      href={localizePath('/guide', locale)}
+      aria-current={active === 'guide' ? 'page' : undefined}
+      class:list={[
+        'flex items-center gap-1.5 transition-colors duration-[120ms] ease-out',
+        active === 'guide' ? 'text-[var(--text-primary)]' : 'hover:text-[var(--text-primary)]',
+      ]}
+    >
+      {
+        active === 'guide' && (
+          <span class="h-1 w-1 rounded-full bg-[var(--brand-primary)]" aria-hidden="true" />
+        )
+      }
+      {gCopy.navGuide}
+    </a>
+    <a
+      href={localizePath('/workspace', locale)}
+      class="transition-colors duration-[120ms] ease-out hover:text-[var(--text-primary)]"
+    >
+      {copy.nav.workspace}
+    </a>
+    <a
+      href={localizePath('/viewer', locale)}
+      class="transition-colors duration-[120ms] ease-out hover:text-[var(--text-primary)]"
+    >
+      {copy.nav.viewer}
+    </a>
+    <a
+      href={localizePath('/docs', locale)}
+      class="transition-colors duration-[120ms] ease-out hover:text-[var(--text-primary)]"
+    >
+      {copy.nav.docs}
+    </a>
+    <a
+      href={localizePath('/cms', locale)}
+      class="transition-colors duration-[120ms] ease-out hover:text-[var(--text-primary)]"
+    >
+      {copy.nav.editor}
+    </a>
+  </nav>
+
+  <div class="flex shrink-0 items-center gap-2">
+    <a
+      href={REPO_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="hidden h-7 items-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-secondary)] transition-colors duration-[120ms] ease-out hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:flex"
+    >
+      {copy.nav.github}
+    </a>
+    <div class="relative flex shrink-0 items-center">
+      <svg
+        class="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-muted)]"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18" />
+        <path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18Z" />
+      </svg>
+      <select
+        data-locale-select
+        aria-label={copy.languageAria}
+        title={copy.languageAria}
+        class="h-7 cursor-pointer appearance-none rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] pr-5 pl-6 font-mono-tech text-[10px] uppercase tracking-[0.06em] text-[var(--text-primary)] outline-none transition-colors duration-[120ms] ease-out hover:border-[var(--border-strong)] focus:border-[var(--brand-primary)]"
+      >
+        {
+          LOCALE_OPTIONS.map((opt) => (
+            <option value={opt.code} selected={opt.code === locale}>
+              {opt.short} · {opt.nativeName}
+            </option>
+          ))
+        }
+      </select>
+      <svg
+        class="pointer-events-none absolute right-1 h-3 w-3 text-[var(--text-muted)]"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </div>
+    <ThemeToggle client:only="vue" />
+  </div>
+</header>
+
+<script>
+  import { isLocale, switchLocaleInPath } from '../core/i18n';
+
+  const selects = document.querySelectorAll<HTMLSelectElement>('header [data-locale-select]');
+  for (const select of selects) {
+    if (select.dataset.localeBound === '1') continue;
+    select.dataset.localeBound = '1';
+    select.addEventListener('change', () => {
+      const nextLocale = select.value;
+      if (!isLocale(nextLocale)) return;
+      document.cookie = `isopulse-lang=${nextLocale}; path=/; max-age=31536000; samesite=lax`;
+      window.location.assign(
+        switchLocaleInPath(window.location.pathname, window.location.search, nextLocale),
+      );
+    });
+  }
+</script>

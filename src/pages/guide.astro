@@ -1,0 +1,878 @@
+---
+import Layout from '../layouts/Layout.astro';
+import PublicNavbar from '../components/PublicNavbar.astro';
+import { landingCopy, localizePath, type Locale } from '../core/i18n';
+import { guideCopy, mcpClientConfig } from '../core/i18n/guide';
+
+export const prerender = false;
+
+const locale: Locale = Astro.locals.locale ?? 'en';
+const copy = guideCopy[locale];
+const lCopy = landingCopy[locale];
+const { solo, team, editor, organization, viewer, docs, providers, reference, mcp } = copy.sections;
+
+const SITE_URL = 'https://isopulse.cutillaslab.xyz';
+const REPO_URL = 'https://github.com/cuti27/isoPulse';
+const localizedGuideUrl = `${SITE_URL}${localizePath('/guide', locale)}`;
+
+const techArticleSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'TechArticle',
+  headline: copy.title,
+  description: copy.metaDescription,
+  inLanguage: locale,
+  url: localizedGuideUrl,
+  author: {
+    '@type': 'Person',
+    name: 'Cuti27',
+    url: 'https://github.com/cuti27',
+  },
+  about: {
+    '@type': 'SoftwareApplication',
+    name: 'isoPulse',
+    url: SITE_URL,
+  },
+};
+
+const toc = [
+  { num: solo.num, id: solo.id, title: solo.title },
+  { num: team.num, id: team.id, title: team.title },
+  { num: editor.num, id: editor.id, title: editor.title },
+  { num: organization.num, id: organization.id, title: organization.title },
+  { num: viewer.num, id: viewer.id, title: viewer.title },
+  { num: docs.num, id: docs.id, title: docs.title },
+  { num: providers.num, id: providers.id, title: providers.title },
+  { num: reference.num, id: reference.id, title: reference.title },
+  { num: mcp.num, id: mcp.id, title: mcp.title },
+];
+
+const soloCompose = `services:
+  isopulse:
+    image: ghcr.io/cuti27/isopulse:latest
+    restart: unless-stopped
+    ports:
+      - "4321:4321"
+    volumes:
+      - isopulse-data:/app/data
+    environment:
+      - ISOPULSE_PUBLIC_LANDING=false
+      - ISOPULSE_AUTH_ENABLED=false
+
+volumes:
+  isopulse-data:`;
+
+const soloDockerRun = `docker run -d --name isopulse --restart unless-stopped -p 4321:4321 -v isopulse-data:/app/data -e ISOPULSE_PUBLIC_LANDING=false -e ISOPULSE_AUTH_ENABLED=false ghcr.io/cuti27/isopulse:latest`;
+
+const secretGenCmd = `openssl rand -hex 32`;
+
+const teamCompose = `services:
+  isopulse:
+    image: ghcr.io/cuti27/isopulse:latest
+    restart: unless-stopped
+    ports:
+      - "4321:4321"
+    volumes:
+      - isopulse-data:/app/data
+    environment:
+      - ISOPULSE_PUBLIC_LANDING=false
+      - ISOPULSE_AUTH_ENABLED=true
+      - ISOPULSE_PUBLIC_READ=false
+      - ISOPULSE_ADMIN_USER=admin
+      - ISOPULSE_ADMIN_PASSWORD=change-me-in-prod
+      - ISOPULSE_SECRET_KEY=replace-with-32-plus-char-random-key
+
+volumes:
+  isopulse-data:`;
+---
+
+<Layout
+  title={copy.metaTitle}
+  description={copy.metaDescription}
+  canonicalPath="/guide"
+  jsonLd={techArticleSchema}
+  allowScroll={true}
+>
+  <div
+    class="min-h-dvh w-full bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+    style="background-image: linear-gradient(to right, color-mix(in srgb, var(--border-subtle) 32%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--border-subtle) 32%, transparent) 1px, transparent 1px); background-size: 32px 32px;"
+  >
+    <!-- Shared Public Navbar -->
+    <PublicNavbar active="guide" locale={locale} />
+
+    <!-- Sticky mobile/tablet section jump bar -->
+    <nav
+      aria-label={copy.tocTitle}
+      class="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-sm lg:hidden"
+    >
+      <div class="flex h-9 items-center gap-3 overflow-x-auto whitespace-nowrap px-4 font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
+        {
+          toc.map((item) => (
+            <a
+              href={`#${item.id}`}
+              class="flex shrink-0 items-center gap-1 transition-colors duration-[120ms] hover:text-[var(--brand-primary)]"
+            >
+              <span class="text-[var(--brand-primary)]">{item.num}</span>
+              <span>{item.title}</span>
+            </a>
+          ))
+        }
+      </div>
+    </nav>
+
+    <div class="mx-auto grid w-full max-w-[1380px] grid-cols-1 gap-8 px-4 py-10 sm:px-6 lg:grid-cols-12">
+      <!-- Desktop Sticky Sidebar TOC -->
+      <aside class="hidden lg:col-span-3 lg:block">
+        <div class="sticky top-6 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4">
+          <p class="font-mono-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--brand-primary)]">
+            {copy.tocTitle}
+          </p>
+          <nav class="mt-3 space-y-1 font-mono-tech text-[11px]" aria-label={copy.tocTitle}>
+            {
+              toc.map((item) => (
+                <a
+                  href={`#${item.id}`}
+                  class="flex items-start gap-2 rounded-[2px] px-2 py-1.5 text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  <span class="shrink-0 text-[var(--brand-primary)]">{item.num}</span>
+                  <span class="leading-[1.35]">{item.title}</span>
+                </a>
+              ))
+            }
+          </nav>
+
+          <div class="mt-5 space-y-2 border-t border-[var(--border-subtle)] pt-4">
+            <a
+              href={localizePath('/viewer', locale)}
+              class="flex h-8 w-full items-center justify-center rounded-sm border border-[var(--brand-primary)] bg-[var(--brand-primary)] font-mono-tech text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--bg-canvas)] transition-opacity duration-[120ms] hover:opacity-90"
+            >
+              {copy.ctaViewer}
+            </a>
+            <a
+              href={localizePath('/workspace', locale)}
+              class="flex h-8 w-full items-center justify-center rounded-sm border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-primary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)]"
+            >
+              {copy.ctaWorkspace}
+            </a>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Guide Content -->
+      <main class="min-w-0 space-y-12 lg:col-span-9">
+        <header class="border-b border-[var(--border-subtle)] pb-8">
+          <p class="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[var(--brand-primary)]">
+            {copy.kicker}
+          </p>
+          <h1 class="mt-2 text-[28px] font-medium tracking-[-0.02em] text-[var(--text-primary)] sm:text-[36px]">
+            {copy.title}
+          </h1>
+          <p class="mt-2.5 max-w-2xl text-[14px] leading-[1.6] text-[var(--text-secondary)]">
+            {copy.subtitle}
+          </p>
+        </header>
+
+        <!-- 01 Solo Mode Quickstart -->
+        <section id={solo.id} class="scroll-mt-14 space-y-4">
+          <div class="flex items-center gap-2.5">
+            <span class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]">
+              {solo.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{solo.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{solo.lead}</p>
+
+          <ol class="space-y-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 text-[13px] leading-[1.55] text-[var(--text-secondary)]">
+            {
+              solo.steps.map((step, i) => (
+                <li class="flex gap-2.5">
+                  <span class="font-mono-tech text-[11px] font-medium text-[var(--brand-primary)]">
+                    0{i + 1}.
+                  </span>
+                  <span>{step}</span>
+                </li>
+              ))
+            }
+          </ol>
+
+          <!-- Copyable Solo docker-compose.yml -->
+          <div class="overflow-hidden rounded-sm border border-[var(--brand-primary)] bg-[var(--bg-panel)]">
+            <div class="flex items-center justify-between border-b border-[var(--brand-primary)] bg-[var(--brand-primary)] px-3.5 py-2 font-mono-tech text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--bg-canvas)]">
+              <span>{solo.composeTitle}</span>
+              <span>GHCR.IO/CUTI27/ISOPULSE:LATEST</span>
+            </div>
+            <div class="relative bg-[var(--bg-canvas)]">
+              <pre class="overflow-x-auto p-4 pr-12 font-mono-tech text-[12px] leading-[1.6] text-[var(--text-primary)]"><code>{soloCompose}</code></pre>
+              <button
+                type="button"
+                data-copy={soloCompose}
+                data-copy-label={copy.copyLabel}
+                data-copied-label={copy.copiedLabel}
+                aria-label={copy.copyLabel}
+                title={copy.copyLabel}
+                class="guide-copy-btn absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+              >
+                <svg class="copy-icon-idle h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <svg class="copy-icon-done hidden h-3.5 w-3.5 text-[var(--brand-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Copyable one-liner docker run -->
+          <div>
+            <p class="mb-1.5 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]">
+              {solo.dockerRunLabel}
+            </p>
+            <div class="relative flex items-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+              <code class="block w-full overflow-x-auto whitespace-nowrap px-3.5 py-2.5 pr-11 font-mono-tech text-[11.5px] text-[var(--text-primary)]">{soloDockerRun}</code>
+              <button
+                type="button"
+                data-copy={soloDockerRun}
+                data-copy-label={copy.copyLabel}
+                data-copied-label={copy.copiedLabel}
+                aria-label={copy.copyLabel}
+                title={copy.copyLabel}
+                class="guide-copy-btn absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+              >
+                <svg class="copy-icon-idle h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <svg class="copy-icon-done hidden h-3.5 w-3.5 text-[var(--brand-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--brand-primary)] bg-[var(--bg-panel)] px-4 py-3 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]">
+            {solo.tip}
+          </div>
+        </section>
+
+        <!-- 02 Multi-User & Admin Setup -->
+        <section id={team.id} class="scroll-mt-14 space-y-4 border-t border-[var(--border-subtle)] pt-10">
+          <div class="flex items-center gap-2.5">
+            <span class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]">
+              {team.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{team.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{team.lead}</p>
+
+          <ol class="space-y-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 text-[13px] leading-[1.55] text-[var(--text-secondary)]">
+            {
+              team.steps.map((step, i) => (
+                <li class="flex gap-2.5">
+                  <span class="font-mono-tech text-[11px] font-medium text-[var(--brand-primary)]">
+                    0{i + 1}.
+                  </span>
+                  <span>{step}</span>
+                </li>
+              ))
+            }
+          </ol>
+
+          <!-- Secret generator one-liner -->
+          <div>
+            <p class="mb-1.5 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]">
+              {team.secretGenLabel}
+            </p>
+            <div class="relative flex items-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+              <code class="block w-full overflow-x-auto whitespace-nowrap px-3.5 py-2.5 pr-11 font-mono-tech text-[11.5px] text-[var(--text-primary)]">{secretGenCmd}</code>
+              <button
+                type="button"
+                data-copy={secretGenCmd}
+                data-copy-label={copy.copyLabel}
+                data-copied-label={copy.copiedLabel}
+                aria-label={copy.copyLabel}
+                title={copy.copyLabel}
+                class="guide-copy-btn absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+              >
+                <svg class="copy-icon-idle h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <svg class="copy-icon-done hidden h-3.5 w-3.5 text-[var(--brand-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Copyable Team docker-compose.yml -->
+          <div class="overflow-hidden rounded-sm border border-[var(--brand-primary)] bg-[var(--bg-panel)]">
+            <div class="flex items-center justify-between border-b border-[var(--brand-primary)] bg-[var(--brand-primary)] px-3.5 py-2 font-mono-tech text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--bg-canvas)]">
+              <span>{team.composeTitle}</span>
+              <span>RBAC + VAULT</span>
+            </div>
+            <div class="relative bg-[var(--bg-canvas)]">
+              <pre class="overflow-x-auto p-4 pr-12 font-mono-tech text-[12px] leading-[1.6] text-[var(--text-primary)]"><code>{teamCompose}</code></pre>
+              <button
+                type="button"
+                data-copy={teamCompose}
+                data-copy-label={copy.copyLabel}
+                data-copied-label={copy.copiedLabel}
+                aria-label={copy.copyLabel}
+                title={copy.copyLabel}
+                class="guide-copy-btn absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+              >
+                <svg class="copy-icon-idle h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <svg class="copy-icon-done hidden h-3.5 w-3.5 text-[var(--brand-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- RBAC Roles -->
+          <div>
+            <h3 class="mb-2 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]">
+              {team.rolesTitle}
+            </h3>
+            <div class="divide-y divide-[var(--border-subtle)] rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+              {
+                team.roles.map(([role, desc]) => (
+                  <div class="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
+                    <span class="w-24 shrink-0 font-mono-tech text-[11px] font-medium text-[var(--brand-primary)]">
+                      {role}
+                    </span>
+                    <span class="text-[12.5px] text-[var(--text-secondary)]">{desc}</span>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+
+          <div class="rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--brand-primary)] bg-[var(--bg-panel)] px-4 py-3 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]">
+            {team.publicDemoNote}
+          </div>
+        </section>
+
+        <!-- 03 2D CAD Editor -->
+        <section id={editor.id} class="scroll-mt-14 space-y-4 border-t border-[var(--border-subtle)] pt-10">
+          <div class="flex items-center gap-2.5">
+            <span class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]">
+              {editor.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{editor.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{editor.lead}</p>
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {
+              editor.steps.map((step) => (
+                <article class="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4">
+                  <h3 class="font-mono-tech text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--brand-primary)]">
+                    {step.title}
+                  </h3>
+                  <p class="mt-2 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]">
+                    {step.body}
+                  </p>
+                </article>
+              ))
+            }
+          </div>
+        </section>
+
+        <!-- 04 Projects & Categories -->
+        <section id={organization.id} class="scroll-mt-14 space-y-4 border-t border-[var(--border-subtle)] pt-10">
+          <div class="flex items-center gap-2.5">
+            <span class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]">
+              {organization.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{organization.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{organization.lead}</p>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {
+              organization.dimensions.map(([dim, desc]) => (
+                <div class="rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--brand-primary)] bg-[var(--bg-panel)] p-4">
+                  <div class="font-mono-tech text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--brand-primary)]">
+                    {dim}
+                  </div>
+                  <p class="mt-1.5 text-[12.5px] leading-[1.5] text-[var(--text-secondary)]">{desc}</p>
+                </div>
+              ))
+            }
+          </div>
+          <div class="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-3 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]">
+            {organization.projectTip}
+          </div>
+        </section>
+
+        <!-- 05 3D Viewer -->
+        <section id={viewer.id} class="scroll-mt-14 space-y-4 border-t border-[var(--border-subtle)] pt-10">
+          <div class="flex items-center gap-2.5">
+            <span class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]">
+              {viewer.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{viewer.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{viewer.lead}</p>
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {
+              viewer.items.map((item) => (
+                <article class="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4">
+                  <h3 class="text-[14px] font-medium text-[var(--text-primary)]">{item.title}</h3>
+                  <p class="mt-1.5 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]">
+                    {item.body}
+                  </p>
+                </article>
+              ))
+            }
+          </div>
+        </section>
+
+        <!-- 06 Living Docs -->
+        <section id={docs.id} class="scroll-mt-14 space-y-4 border-t border-[var(--border-subtle)] pt-10">
+          <div class="flex items-center gap-2.5">
+            <span class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]">
+              {docs.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{docs.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{docs.lead}</p>
+          <ul class="space-y-2.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 text-[13px] leading-[1.55] text-[var(--text-secondary)]">
+            {
+              docs.points.map((point) => (
+                <li class="flex items-start gap-2.5">
+                  <span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-primary)]" aria-hidden="true" />
+                  <span>{point}</span>
+                </li>
+              ))
+            }
+          </ul>
+        </section>
+
+        <!-- 07 Telemetry Providers -->
+        <section id={providers.id} class="scroll-mt-14 space-y-5 border-t border-[var(--border-subtle)] pt-10">
+          <div class="flex items-center gap-2.5">
+            <span class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]">
+              {providers.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{providers.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{providers.lead}</p>
+
+          <!-- 4-Step Workflow -->
+          <div>
+            <h3 class="mb-2 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]">
+              {providers.workflowTitle}
+            </h3>
+            <ol class="space-y-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 text-[13px] leading-[1.55] text-[var(--text-secondary)]">
+              {
+                providers.workflow.map((step, i) => (
+                  <li class="flex gap-2.5">
+                    <span class="font-mono-tech text-[11px] font-medium text-[var(--brand-primary)]">
+                      0{i + 1}.
+                    </span>
+                    <span>{step}</span>
+                  </li>
+                ))
+              }
+            </ol>
+          </div>
+
+          <!-- Detailed Provider Cards -->
+          <div class="space-y-4">
+            {
+              providers.items.map((provider) => (
+                <article class="rounded-sm border border-[var(--border-subtle)] border-t-2 border-t-[var(--brand-primary)] bg-[var(--bg-panel)] p-5 space-y-3.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-[16px] font-medium text-[var(--text-primary)]">{provider.title}</h3>
+                    <span class="inline-flex rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[9px] font-medium uppercase tracking-[0.08em] text-[var(--bg-canvas)]">
+                      {provider.badge}
+                    </span>
+                  </div>
+                  <p class="text-[13px] leading-[1.55] text-[var(--text-secondary)]">
+                    {provider.summary}
+                  </p>
+                  <div class="divide-y divide-[var(--border-subtle)] rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40">
+                    {
+                      provider.fields.map(([label, val]) => (
+                        <div class="flex flex-col gap-1 px-3.5 py-2.5 sm:flex-row sm:items-baseline sm:gap-4">
+                          <span class="w-40 shrink-0 font-mono-tech text-[10.5px] uppercase tracking-[0.06em] text-[var(--brand-primary)]">
+                            {label}
+                          </span>
+                          <span class="text-[12.5px] text-[var(--text-secondary)]">{val}</span>
+                        </div>
+                      ))
+                    }
+                  </div>
+                  <div>
+                    <p class="mb-1 font-mono-tech text-[9.5px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      {provider.snippetLabel}
+                    </p>
+                    <div class="relative flex items-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                      <code class="block w-full overflow-x-auto whitespace-nowrap px-3.5 py-2 pr-11 font-mono-tech text-[11.5px] text-[var(--text-primary)]">{provider.snippet}</code>
+                      <button
+                        type="button"
+                        data-copy={provider.snippet}
+                        data-copy-label={copy.copyLabel}
+                        data-copied-label={copy.copiedLabel}
+                        aria-label={copy.copyLabel}
+                        title={copy.copyLabel}
+                        class="guide-copy-btn absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+                      >
+                        <svg class="copy-icon-idle h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                        </svg>
+                        <svg class="copy-icon-done hidden h-3.5 w-3.5 text-[var(--brand-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              ))
+            }
+          </div>
+
+          <div class="rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--brand-primary)] bg-[var(--bg-panel)] px-4 py-3.5">
+            <p class="font-mono-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--brand-primary)]">
+              {providers.vaultTitle}
+            </p>
+            <p class="mt-1.5 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]">
+              {providers.vaultBody}
+            </p>
+          </div>
+        </section>
+
+        <!-- 08 Reference: Env & API -->
+        <section id={reference.id} class="scroll-mt-14 space-y-6 border-t border-[var(--border-subtle)] pt-10">
+          <div class="flex items-center gap-2.5">
+            <span class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]">
+              {reference.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{reference.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{reference.lead}</p>
+
+          <!-- Env Variables with inline copy icon -->
+          <div>
+            <h3 class="mb-2 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]">
+              {reference.envTitle}
+            </h3>
+            <div class="space-y-2">
+              {
+                reference.envRows.map(([envLine, desc]) => (
+                  <div class="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3">
+                    <div class="relative flex items-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                      <code class="block w-full overflow-x-auto whitespace-nowrap px-3 py-2 pr-10 font-mono-tech text-[11.5px] text-[var(--brand-primary)]">{envLine}</code>
+                      <button
+                        type="button"
+                        data-copy={envLine}
+                        data-copy-label={copy.copyLabel}
+                        data-copied-label={copy.copiedLabel}
+                        aria-label={copy.copyLabel}
+                        title={copy.copyLabel}
+                        class="guide-copy-btn absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+                      >
+                        <svg class="copy-icon-idle h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                        </svg>
+                        <svg class="copy-icon-done hidden h-3 w-3 text-[var(--brand-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                      </button>
+                    </div>
+                    <p class="mt-1.5 px-0.5 text-[12px] text-[var(--text-secondary)]">{desc}</p>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+
+          <!-- API Endpoints with inline copy icon -->
+          <div>
+            <h3 class="mb-2 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]">
+              {reference.apiTitle}
+            </h3>
+            <div class="divide-y divide-[var(--border-subtle)] rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+              {
+                reference.apiRows.map(([endpoint, desc]) => (
+                  <div class="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:gap-4">
+                    <div class="relative flex w-full shrink-0 items-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)] sm:w-64">
+                      <code class="block w-full overflow-x-auto whitespace-nowrap px-2.5 py-1.5 pr-9 font-mono-tech text-[11px] text-[var(--brand-primary)]">{endpoint}</code>
+                      <button
+                        type="button"
+                        data-copy={endpoint}
+                        data-copy-label={copy.copyLabel}
+                        data-copied-label={copy.copiedLabel}
+                        aria-label={copy.copyLabel}
+                        title={copy.copyLabel}
+                        class="guide-copy-btn absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+                      >
+                        <svg class="copy-icon-idle h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                        </svg>
+                        <svg class="copy-icon-done hidden h-3 w-3 text-[var(--brand-primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                      </button>
+                    </div>
+                    <span class="text-[12.5px] text-[var(--text-secondary)]">{desc}</span>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+        </section>
+
+        <!-- 09 AI Agents via MCP -->
+        <section
+          id={mcp.id}
+          class="scroll-mt-14 space-y-5 border-t border-[var(--border-subtle)] pt-10"
+        >
+          <div class="flex items-center gap-2.5">
+            <span
+              class="rounded-[2px] bg-[var(--brand-primary)] px-2 py-0.5 font-mono-tech text-[10px] font-medium text-[var(--bg-canvas)]"
+            >
+              {mcp.num}
+            </span>
+            <h2 class="text-[20px] font-medium text-[var(--text-primary)]">{mcp.title}</h2>
+          </div>
+          <p class="text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">{mcp.lead}</p>
+
+          <!-- Opt-in and token creation -->
+          <div>
+            <h3
+              class="mb-2 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]"
+            >
+              {mcp.enableTitle}
+            </h3>
+            <ol
+              class="space-y-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 text-[13px] leading-[1.55] text-[var(--text-secondary)]"
+            >
+              {
+                mcp.enableSteps.map((step, i) => (
+                  <li class="flex gap-2.5">
+                    <span class="font-mono-tech text-[11px] font-medium text-[var(--brand-primary)]">
+                      0{i + 1}.
+                    </span>
+                    <span>{step}</span>
+                  </li>
+                ))
+              }
+            </ol>
+          </div>
+
+          <!-- Scope cards with key tools -->
+          <div>
+            <h3
+              class="mb-2 font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]"
+            >
+              {mcp.scopesTitle}
+            </h3>
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {
+                mcp.scopes.map((scope) => (
+                  <article class="rounded-sm border border-[var(--border-subtle)] border-t-2 border-t-[var(--brand-primary)] bg-[var(--bg-panel)] p-4">
+                    <span class="font-mono-tech text-[11px] font-medium uppercase tracking-[0.08em] text-[var(--brand-primary)]">
+                      {scope.name}
+                    </span>
+                    <p class="mt-1.5 text-[12px] leading-[1.5] text-[var(--text-secondary)]">
+                      {scope.summary}
+                    </p>
+                    <p class="mt-2.5 border-t border-[var(--border-subtle)] pt-2.5 font-mono-tech text-[9.5px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      {mcp.toolsLabel}
+                    </p>
+                    <ul class="mt-1 space-y-0.5">
+                      {scope.tools.map((tool) => (
+                        <li class="font-mono-tech text-[11px] leading-[1.55] text-[var(--text-primary)]">
+                          {tool}
+                        </li>
+                      ))}
+                    </ul>
+                    {scope.resources.length > 0 && (
+                      <p class="mt-2.5 border-t border-[var(--border-subtle)] pt-2.5 font-mono-tech text-[10px] leading-[1.6] text-[var(--text-muted)]">
+                        <span class="uppercase tracking-[0.1em]">{mcp.resourcesLabel}:</span>{' '}
+                        {scope.resources.join(' · ')}
+                      </p>
+                    )}
+                  </article>
+                ))
+              }
+            </div>
+          </div>
+
+          <!-- Copyable MCP client config -->
+          <div>
+            <p class="mb-1 font-mono-tech text-[9.5px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              {mcp.clientLabel}
+            </p>
+            <div class="overflow-hidden rounded-sm border border-[var(--brand-primary)] bg-[var(--bg-panel)]">
+              <div class="flex items-center justify-between border-b border-[var(--brand-primary)] bg-[var(--brand-primary)] px-3.5 py-2 font-mono-tech text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--bg-canvas)]">
+                <span>{mcp.clientTitle}</span>
+                <span>MCP // BEARER</span>
+              </div>
+              <div class="relative bg-[var(--bg-canvas)]">
+                <pre
+                  class="overflow-x-auto p-4 pr-12 font-mono-tech text-[12px] leading-[1.6] text-[var(--text-primary)]"
+                ><code>{mcpClientConfig}</code></pre>
+                <button
+                  type="button"
+                  data-copy={mcpClientConfig}
+                  data-copy-label={copy.copyLabel}
+                  data-copied-label={copy.copiedLabel}
+                  aria-label={copy.copyLabel}
+                  title={copy.copyLabel}
+                  class="guide-copy-btn absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)]"
+                >
+                  <svg
+                    class="copy-icon-idle h-3.5 w-3.5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                  <svg
+                    class="copy-icon-done hidden h-3.5 w-3.5 text-[var(--brand-primary)]"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <p class="mt-1.5 text-[11.5px] leading-[1.5] text-[var(--text-muted)]">
+              {mcp.clientNote}
+            </p>
+          </div>
+
+          <!-- Auto-layout and audit tracing -->
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div
+              class="rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--brand-primary)] bg-[var(--bg-panel)] px-4 py-3.5"
+            >
+              <p
+                class="font-mono-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--brand-primary)]"
+              >
+                {mcp.layoutTitle}
+              </p>
+              <p class="mt-1.5 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]">
+                {mcp.layoutBody}
+              </p>
+            </div>
+            <div
+              class="rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--brand-primary)] bg-[var(--bg-panel)] px-4 py-3.5"
+            >
+              <p
+                class="font-mono-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--brand-primary)]"
+              >
+                {mcp.auditTitle}
+              </p>
+              <p class="mt-1.5 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]">
+                {mcp.auditBody}
+              </p>
+            </div>
+          </div>
+
+          <div
+            class="rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--brand-primary)] bg-[var(--bg-panel)] px-4 py-3 text-[12.5px] leading-[1.55] text-[var(--text-secondary)]"
+          >
+            {mcp.tip}
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Footer -->
+    <footer class="border-t border-[var(--border-subtle)] bg-[var(--bg-panel-translucent)]">
+      <div class="mx-auto flex w-full max-w-[1380px] flex-col items-start justify-between gap-3 px-4 py-4 font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)] sm:flex-row sm:items-center sm:px-6">
+        <span>{lCopy.footer.copyright}</span>
+        <div class="flex flex-wrap items-center gap-4">
+          <a href={localizePath('/', locale)} class="hover:text-[var(--text-primary)]">{lCopy.nav.overview}</a>
+          <a href={localizePath('/workspace', locale)} class="hover:text-[var(--text-primary)]">{lCopy.footer.workspace}</a>
+          <a href={localizePath('/viewer', locale)} class="hover:text-[var(--text-primary)]">{lCopy.footer.viewer}</a>
+          <a href={localizePath('/docs', locale)} class="hover:text-[var(--text-primary)]">{lCopy.footer.docs}</a>
+          <a href="/llms.txt" class="hover:text-[var(--text-primary)]">{lCopy.footer.llms}</a>
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer" class="hover:text-[var(--text-primary)]">
+            {lCopy.footer.github}
+          </a>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const copyButtons = document.querySelectorAll<HTMLButtonElement>('button[data-copy]');
+
+    async function copyText(text: string): Promise<boolean> {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {
+        // Fallback below
+      }
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+
+    for (const btn of copyButtons) {
+      let resetTimer: number | undefined;
+      btn.addEventListener('click', async () => {
+        const value = btn.dataset.copy ?? '';
+        if (!value) return;
+        const ok = await copyText(value);
+        if (!ok) return;
+
+        const idleIcon = btn.querySelector('.copy-icon-idle');
+        const doneIcon = btn.querySelector('.copy-icon-done');
+        const defaultLabel = btn.dataset.copyLabel ?? 'Copy';
+        const copiedLabel = btn.dataset.copiedLabel ?? 'Copied';
+
+        idleIcon?.classList.add('hidden');
+        doneIcon?.classList.remove('hidden');
+        btn.setAttribute('aria-label', copiedLabel);
+        btn.setAttribute('title', copiedLabel);
+        btn.classList.add('border-[var(--brand-primary)]');
+
+        if (resetTimer) window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          idleIcon?.classList.remove('hidden');
+          doneIcon?.classList.add('hidden');
+          btn.setAttribute('aria-label', defaultLabel);
+          btn.setAttribute('title', defaultLabel);
+          btn.classList.remove('border-[var(--brand-primary)]');
+        }, 1600);
+      });
+    }
+  </script>
+</Layout>

@@ -1,0 +1,327 @@
+---
+import Layout from '../layouts/Layout.astro';
+import ThemeToggle from '../components/ThemeToggle.vue';
+import { sanitizeNextPath } from '../core/auth';
+import { localizePath, LOCALE_OPTIONS, loginCopy, type Locale } from '../core/i18n';
+
+export const prerender = false;
+
+const locale: Locale = Astro.locals.locale ?? 'en';
+const copy = loginCopy[locale];
+
+const next = sanitizeNextPath(Astro.url.searchParams.get('next'), '/');
+
+if (Astro.locals.authEnabled && Astro.locals.user) {
+  return Astro.redirect(next);
+}
+
+const publicRead = Astro.locals.publicRead;
+const i18nPayload = {
+  submitting: copy.submitting,
+  submit: copy.submit,
+  required: copy.errors.required,
+  invalid: copy.errors.invalid,
+  generic: copy.errors.generic,
+  rate: copy.errors.rate,
+  network: copy.errors.network,
+};
+---
+
+<Layout title={copy.metaTitle}>
+  <main
+    class="relative flex h-dvh w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+    style="background-image: linear-gradient(to right, color-mix(in srgb, var(--border-subtle) 35%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--border-subtle) 35%, transparent) 1px, transparent 1px); background-size: 32px 32px;"
+  >
+    <header class="absolute inset-x-0 top-0 z-10 flex h-14 items-center justify-between px-4 sm:px-6">
+      <div>
+        {
+          publicRead && (
+            <a
+              href={localizePath('/', locale)}
+              class="font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)] transition-colors duration-[120ms] ease-out hover:text-[var(--brand-primary)]"
+            >
+              {copy.home}
+            </a>
+          )
+        }
+      </div>
+      <div class="flex items-center gap-2">
+        <div class="relative flex shrink-0 items-center">
+          <svg
+            class="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-muted)]"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="M3 12h18" />
+            <path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18Z" />
+          </svg>
+          <select
+            data-locale-select
+            aria-label={copy.languageAria}
+            title={copy.languageAria}
+            class="h-7 cursor-pointer appearance-none rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] pr-5 pl-6 font-mono-tech text-[10px] uppercase tracking-[0.06em] text-[var(--text-primary)] outline-none transition-colors duration-[120ms] ease-out hover:border-[var(--border-strong)] focus:border-[var(--brand-primary)]"
+          >
+            {
+              LOCALE_OPTIONS.map((opt) => (
+                <option value={opt.code} selected={opt.code === locale}>
+                  {opt.short} · {opt.nativeName}
+                </option>
+              ))
+            }
+          </select>
+          <svg
+            class="pointer-events-none absolute right-1 h-3 w-3 text-[var(--text-muted)]"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </div>
+        <ThemeToggle client:only="vue" />
+      </div>
+    </header>
+
+    <section class="flex flex-1 items-center justify-center overflow-y-auto px-4 py-16">
+      <div class="w-full max-w-[360px]">
+        <div class="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+          <div class="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-5 py-4">
+            <img
+              src="/logo.svg"
+              alt="isoPulse"
+              width="26"
+              height="26"
+              class="h-[26px] w-[26px] shrink-0"
+            />
+            <span
+              class="font-mono-tech text-[12px] font-medium uppercase tracking-[0.12em] text-[var(--text-primary)]"
+            >
+              iso<span class="text-[var(--brand-primary)]">Pulse</span>
+            </span>
+            <span
+              class="ml-auto font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--brand-primary)]"
+            >
+              {copy.authBadge}
+            </span>
+          </div>
+
+          <div class="px-5 py-5">
+            <p class="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[var(--text-muted)]">
+              {copy.kicker}
+            </p>
+            <h1 class="mt-1.5 text-[18px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">
+              {copy.title}
+            </h1>
+            <p class="mt-1 text-[12px] leading-[1.5] text-[var(--text-secondary)]">
+              {copy.subtitle}
+            </p>
+
+            <div
+              id="login-error"
+              role="alert"
+              class="mt-4 hidden rounded-sm border border-[var(--status-down)] px-3 py-2 font-mono-tech text-[11px] leading-[1.4] text-[var(--status-down)]"
+              style="background-color: color-mix(in srgb, var(--status-down) 10%, transparent);"
+            >
+            </div>
+
+            <form
+              id="login-form"
+              class="mt-5 space-y-4"
+              method="post"
+              action="/api/auth/login"
+              data-next={next}
+              data-i18n={JSON.stringify(i18nPayload)}
+            >
+              <div>
+                <label
+                  for="username"
+                  class="mb-1.5 block font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-secondary)]"
+                >
+                  {copy.usernameLabel}
+                </label>
+                <input
+                  id="username"
+                  name="username"
+                  type="text"
+                  required
+                  autocomplete="username"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  placeholder={copy.usernamePlaceholder}
+                  class="h-9 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 font-mono-tech text-[12px] text-[var(--text-primary)] outline-none transition-colors duration-[120ms] ease-out placeholder:text-[var(--text-muted)] focus:border-[var(--brand-primary)]"
+                />
+              </div>
+
+              <div>
+                <label
+                  for="password"
+                  class="mb-1.5 block font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-secondary)]"
+                >
+                  {copy.passwordLabel}
+                </label>
+                <input
+                  id="password"
+                  name="password"
+                  type="password"
+                  required
+                  autocomplete="current-password"
+                  placeholder={copy.passwordPlaceholder}
+                  class="h-9 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 font-mono-tech text-[12px] text-[var(--text-primary)] outline-none transition-colors duration-[120ms] ease-out placeholder:text-[var(--text-muted)] focus:border-[var(--brand-primary)]"
+                />
+              </div>
+
+              <button
+                id="login-submit"
+                type="submit"
+                class="h-9 w-full rounded-sm border border-[var(--brand-primary)] bg-[var(--brand-primary)] font-mono-tech text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--bg-canvas)] transition-colors duration-[120ms] ease-out hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {copy.submit}
+              </button>
+            </form>
+          </div>
+
+          <div
+            class="flex items-center justify-between border-t border-[var(--border-subtle)] px-5 py-2.5 font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]"
+          >
+            <span>{copy.session}</span>
+            <span class="tabular-nums">{copy.ttl}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script is:inline>
+    (function () {
+      var form = document.getElementById('login-form');
+      var messages = {};
+      if (form) {
+        try {
+          messages = JSON.parse(form.getAttribute('data-i18n') || '{}');
+        } catch (error) {
+          messages = {};
+        }
+      }
+      if (!form) return;
+
+      function t(key, fallback) {
+        return typeof messages[key] === 'string' && messages[key] ? messages[key] : fallback;
+      }
+
+      var usernameInput = document.getElementById('username');
+      var passwordInput = document.getElementById('password');
+      var submitButton = document.getElementById('login-submit');
+      var errorBox = document.getElementById('login-error');
+      var nextTarget = form.getAttribute('data-next') || '/';
+
+      function clearError() {
+        if (!errorBox) return;
+        errorBox.textContent = '';
+        errorBox.classList.add('hidden');
+      }
+
+      function showError(message) {
+        if (!errorBox) return;
+        errorBox.textContent = message;
+        errorBox.classList.remove('hidden');
+      }
+
+      function setIdle() {
+        if (!submitButton) return;
+        submitButton.disabled = false;
+        submitButton.textContent = t('submit', 'SIGN IN');
+      }
+
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        if (!usernameInput || !passwordInput || !submitButton) return;
+
+        clearError();
+        var username = usernameInput.value.trim();
+        var password = passwordInput.value;
+
+        if (!username || !password) {
+          showError(t('required', 'Username and password are required'));
+          return;
+        }
+
+        submitButton.disabled = true;
+        submitButton.textContent = t('submitting', 'AUTHENTICATING...');
+
+        fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: username, password: password }),
+        })
+          .then(function (response) {
+            return response
+              .json()
+              .catch(function () {
+                return {};
+              })
+              .then(function (data) {
+                return { status: response.status, ok: response.ok, data: data };
+              });
+          })
+          .then(function (result) {
+            if (result.ok) {
+              window.location.assign(nextTarget);
+              return;
+            }
+            var message = t('generic', 'Unable to sign in');
+            if (result.status === 401) {
+              message = t('invalid', message);
+            } else if (
+              typeof result.data === 'object' &&
+              result.data !== null &&
+              typeof result.data.error === 'string'
+            ) {
+              message = result.data.error;
+            }
+            if (
+              result.status === 429 &&
+              result.data &&
+              typeof result.data.retryAfterSec === 'number'
+            ) {
+              message = t('rate', 'Too many attempts. Retry in {sec}s.').replace(
+                '{sec}',
+                String(result.data.retryAfterSec),
+              );
+            }
+            showError(message);
+            setIdle();
+          })
+          .catch(function () {
+            showError(t('network', 'Network error. Try again.'));
+            setIdle();
+          });
+      });
+    })();
+  </script>
+
+  <script>
+    import { isLocale, switchLocaleInPath } from '../core/i18n';
+
+    const localeSelects = document.querySelectorAll<HTMLSelectElement>('[data-locale-select]');
+    for (const select of localeSelects) {
+      select.addEventListener('change', () => {
+        const nextLocale = select.value;
+        if (!isLocale(nextLocale)) return;
+        document.cookie = `isopulse-lang=${nextLocale}; path=/; max-age=31536000; samesite=lax`;
+        window.location.assign(
+          switchLocaleInPath(window.location.pathname, window.location.search, nextLocale),
+        );
+      });
+    }
+  </script>
+</Layout>

@@ -1,0 +1,10 @@
+---
+import Layout from '../layouts/Layout.astro';
+import CmsWorkspace from '../components/cms/CmsWorkspace.vue';
+---
+
+<Layout title="isoPulse — Topology CMS & Editor">
+  <main class="w-screen h-dvh overflow-hidden bg-[var(--bg-canvas)]">
+    <CmsWorkspace client:only="vue" />
+  </main>
+</Layout>

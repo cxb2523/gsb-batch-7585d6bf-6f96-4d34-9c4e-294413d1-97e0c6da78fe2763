@@ -1,0 +1,10 @@
+---
+import Layout from '../layouts/Layout.astro';
+import DocsPortal from '../components/docs/DocsPortal.vue';
+---
+
+<Layout title="isoPulse — Documentation & Architecture">
+  <main class="w-screen h-dvh overflow-hidden bg-[var(--bg-canvas)]">
+    <DocsPortal client:only="vue" />
+  </main>
+</Layout>

@@ -1,0 +1,10 @@
+---
+import Layout from '../layouts/Layout.astro';
+import IsoTopologyViewer from '../components/IsoTopologyViewer.vue';
+---
+
+<Layout title="isoPulse — 3D Isometric Viewer">
+  <main class="relative w-screen h-dvh overflow-hidden bg-[var(--bg-canvas)]">
+    <IsoTopologyViewer client:only="vue" />
+  </main>
+</Layout>

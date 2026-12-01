@@ -1,0 +1,9 @@
+---
+import WorkspaceLauncher from '../components/WorkspaceLauncher.astro';
+
+export const prerender = false;
+
+const showOverviewLink = process.env.ISOPULSE_PUBLIC_LANDING === 'true';
+---
+
+<WorkspaceLauncher canonicalPath="/workspace" showOverviewLink={showOverviewLink} />

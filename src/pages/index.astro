@@ -1,0 +1,16 @@
+---
+import PublicLanding from '../components/PublicLanding.astro';
+import WorkspaceLauncher from '../components/WorkspaceLauncher.astro';
+
+export const prerender = false;
+
+const isPublicLanding = process.env.ISOPULSE_PUBLIC_LANDING === 'true';
+---
+
+{
+  isPublicLanding ? (
+    <PublicLanding canonicalPath="/" />
+  ) : (
+    <WorkspaceLauncher canonicalPath="/" showOverviewLink={false} />
+  )
+}

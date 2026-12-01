@@ -1,0 +1,69 @@
+---
+import { brandMarqueeItems, type Locale } from '../core/i18n';
+
+interface Props {
+  locale?: Locale;
+}
+
+const { locale = 'en' } = Astro.props;
+
+const items = brandMarqueeItems[locale];
+---
+
+<div
+  class="iso-marquee relative h-11 w-full overflow-hidden whitespace-nowrap border-y border-[var(--brand-primary)] bg-[var(--brand-primary)] text-[var(--bg-canvas)]"
+  role="region"
+  aria-label={locale === 'es' ? 'Capacidades principales de isoPulse' : 'isoPulse core capabilities'}
+>
+  <div class="iso-marquee-track flex h-11 w-max items-center whitespace-nowrap">
+    {
+      [0, 1].map((copy) => (
+        <ul class="flex h-11 shrink-0 items-center" aria-hidden={copy === 1 ? 'true' : undefined}>
+          {items.map((label) => (
+            <li class="scrolling-item flex h-11 items-center gap-3 px-4 font-mono-tech text-[11px] font-medium uppercase tracking-[0.16em] text-[var(--bg-canvas)]">
+              <span
+                class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--bg-canvas)]"
+                aria-hidden="true"
+              />
+              <span>{label}</span>
+              <span class="pl-2 opacity-45" aria-hidden="true">
+                //
+              </span>
+            </li>
+          ))}
+        </ul>
+      ))
+    }
+  </div>
+</div>
+
+<style>
+  .iso-marquee-track {
+    animation: iso-marquee 28s linear infinite;
+    will-change: transform;
+  }
+
+  .iso-marquee:hover .iso-marquee-track {
+    animation-play-state: paused;
+  }
+
+  @keyframes iso-marquee {
+    from {
+      transform: translate3d(0, 0, 0);
+    }
+    to {
+      transform: translate3d(-50%, 0, 0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .iso-marquee {
+      overflow-x: auto;
+    }
+
+    .iso-marquee-track {
+      animation: none;
+      transform: none;
+    }
+  }
+</style>

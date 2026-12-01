@@ -1,0 +1,844 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: #f7f8fa;
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      color: #0f1419;
+    }
+    #root * {
+      box-sizing: border-box;
+    }
+    .ht-grid {
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(to right, rgba(203, 213, 225, 0.95) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(203, 213, 225, 0.95) 1px, transparent 1px),
+        linear-gradient(to right, rgba(203, 213, 225, 0.6) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(203, 213, 225, 0.6) 1px, transparent 1px);
+      background-size:
+        160px 160px,
+        160px 160px,
+        32px 32px,
+        32px 32px;
+    }
+    .ht-canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .ht-canvas text {
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-weight: 400;
+    }
+    .ht-brand {
+      font-size: 10.5px;
+      letter-spacing: 0.16em;
+      fill: #3e4754;
+    }
+    .ht-lbl {
+      font-size: 8.5px;
+      letter-spacing: 0.1em;
+      fill: #697382;
+    }
+    .ht-val {
+      font-size: 13px;
+      letter-spacing: 0.02em;
+      fill: #0f1419;
+      font-variant-numeric: tabular-nums;
+    }
+    .ht-micro {
+      font-size: 8.5px;
+      letter-spacing: 0.12em;
+      fill: #697382;
+    }
+    .ht-axis-id {
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      fill: #3e4754;
+    }
+    .ht-axis-name {
+      font-size: 8px;
+      letter-spacing: 0.12em;
+      fill: #697382;
+    }
+    .ht-axis-z {
+      font-size: 8px;
+      letter-spacing: 0.08em;
+      fill: #697382;
+    }
+    .ht-node-label {
+      font-size: 9.2px;
+      letter-spacing: 0.04em;
+      fill: #3e4754;
+    }
+    .ht-insp-title {
+      font-size: 9px;
+      letter-spacing: 0.16em;
+      fill: #3e4754;
+    }
+    .ht-insp-sub {
+      font-size: 7.5px;
+      letter-spacing: 0.14em;
+      fill: #697382;
+    }
+    .ht-insp-id {
+      font-size: 10px;
+      letter-spacing: 0.04em;
+      fill: #3e4754;
+      font-variant-numeric: tabular-nums;
+    }
+    .ht-insp-val {
+      font-size: 9px;
+      letter-spacing: 0.06em;
+      fill: #3e4754;
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+  <div id="root" data-composition-id="hero-topology" data-width="960" data-height="720">
+    <div class="ht-grid" aria-hidden="true"></div>
+    <svg
+      class="ht-canvas"
+      viewBox="0 0 960 720"
+      width="960"
+      height="720"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <!-- frame + telemetry strip -->
+      <g id="ht-frame">
+        <rect
+          x="16.5"
+          y="16.5"
+          width="927"
+          height="687"
+          fill="none"
+          stroke="#94a3b8"
+          stroke-width="1"
+        />
+        <path d="M 32 58.5 H 928" stroke="#94a3b8" stroke-width="1" />
+        <path d="M 32 664.5 H 928" stroke="#94a3b8" stroke-width="1" />
+        <g stroke="#cbd5e1" stroke-width="1">
+          <path d="M 8 16.5 H 16.5 M 16.5 8 V 16.5" />
+          <path d="M 943.5 16.5 H 952 M 943.5 8 V 16.5" />
+          <path d="M 8 703.5 H 16.5 M 16.5 703.5 V 695" />
+          <path d="M 943.5 703.5 H 952 M 943.5 703.5 V 695" />
+        </g>
+      </g>
+
+      <g id="ht-telemetry">
+        <circle
+          id="ht-live-ring"
+          cx="34"
+          cy="37"
+          r="6.5"
+          fill="none"
+          stroke="#10b981"
+          stroke-width="1"
+          opacity="0.3"
+        />
+        <circle id="ht-live-dot" cx="34" cy="37" r="3" fill="#10b981" />
+        <text class="ht-brand" x="46" y="40.8">ISOPULSE // 3D ENGINE</text>
+        <path d="M 768 27 V 48 M 864 27 V 48" stroke="#94a3b8" stroke-width="1" />
+        <g>
+          <text class="ht-lbl" x="744" y="31" text-anchor="end">RPS</text>
+          <text class="ht-val" id="ht-rps" x="744" y="47" text-anchor="end">14.2K</text>
+        </g>
+        <g>
+          <text class="ht-lbl" x="840" y="31" text-anchor="end">P95</text>
+          <text class="ht-val" id="ht-p95" x="840" y="47" text-anchor="end">18ms</text>
+        </g>
+        <g>
+          <text class="ht-lbl" x="912" y="31" text-anchor="end">ERR</text>
+          <text class="ht-val" id="ht-err" x="912" y="47" text-anchor="end">0.02%</text>
+        </g>
+        <text class="ht-micro" x="46" y="50" opacity="0"></text>
+      </g>
+
+      <!-- layer axis -->
+      <g id="ht-axis">
+        <path d="M 250 196 V 520" stroke="#94a3b8" stroke-width="1" />
+        <path d="M 250 196 V 186" stroke="#94a3b8" stroke-width="1" />
+        <text class="ht-axis-z" x="250" y="180" text-anchor="middle">Z</text>
+        <g id="ht-ax-l3">
+          <path d="M 244 200 H 250" stroke="#94a3b8" stroke-width="1" />
+          <path d="M 252 200 H 278" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 4" />
+          <rect x="276" y="198" width="3" height="3" fill="#0284c7" opacity="0.6" />
+          <text class="ht-axis-id" x="234" y="197" text-anchor="end">L3</text>
+          <text class="ht-axis-name" x="234" y="210" text-anchor="end">DATA</text>
+        </g>
+        <g id="ht-ax-l2">
+          <path d="M 244 358 H 250" stroke="#94a3b8" stroke-width="1" />
+          <path d="M 252 358 H 278" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 4" />
+          <rect x="276" y="356" width="3" height="3" fill="#0284c7" opacity="0.45" />
+          <text class="ht-axis-id" x="234" y="355" text-anchor="end">L2</text>
+          <text class="ht-axis-name" x="234" y="368" text-anchor="end">APP</text>
+        </g>
+        <g id="ht-ax-l1">
+          <path d="M 244 516 H 250" stroke="#94a3b8" stroke-width="1" />
+          <path d="M 252 516 H 278" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 4" />
+          <rect x="276" y="514" width="3" height="3" fill="#0284c7" opacity="0.3" />
+          <text class="ht-axis-id" x="234" y="513" text-anchor="end">L1</text>
+          <text class="ht-axis-name" x="234" y="526" text-anchor="end">EDGE</text>
+        </g>
+      </g>
+
+      <!-- stack -->
+      <g id="ht-stack">
+        <g class="ht-plate">
+          <path
+            d="M 280 516 L 480 616 L 480 628 L 280 528 Z"
+            fill="#e2e8f0"
+            stroke="#cbd5e1"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 616 L 680 516 L 680 528 L 480 628 Z"
+            fill="#edf1f6"
+            stroke="#cbd5e1"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 416 L 680 516 L 480 616 L 280 516 Z"
+            fill="#ffffff"
+            stroke="#94a3b8"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 430 L 652 516 L 480 602 L 308 516 Z"
+            fill="none"
+            stroke="#cbd5e1"
+            stroke-width="1"
+            stroke-dasharray="2 7"
+            opacity="0.7"
+          />
+          <g stroke="#cbd5e1" stroke-width="1" opacity="0.85">
+            <path d="M 308.57 530.29 V 536.29" />
+            <path d="M 651.43 530.29 V 536.29" />
+            <path d="M 337.14 544.57 V 550.57" />
+            <path d="M 622.86 544.57 V 550.57" />
+            <path d="M 365.71 558.86 V 564.86" />
+            <path d="M 594.29 558.86 V 564.86" />
+            <path d="M 394.29 573.14 V 579.14" />
+            <path d="M 565.71 573.14 V 579.14" />
+            <path d="M 422.86 587.43 V 593.43" />
+            <path d="M 537.14 587.43 V 593.43" />
+            <path d="M 451.43 601.71 V 607.71" />
+            <path d="M 508.57 601.71 V 607.71" />
+          </g>
+          <path
+            id="ht-l1-outline"
+            d="M 480 416 L 680 516 L 480 616 L 280 516 Z"
+            fill="none"
+            stroke="#0284c7"
+            stroke-opacity="0.42"
+            stroke-width="1.2"
+          />
+        </g>
+        <g class="ht-plate">
+          <path
+            d="M 280 358 L 480 458 L 480 470 L 280 370 Z"
+            fill="#e2e8f0"
+            stroke="#cbd5e1"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 458 L 680 358 L 680 370 L 480 470 Z"
+            fill="#edf1f6"
+            stroke="#cbd5e1"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 258 L 680 358 L 480 458 L 280 358 Z"
+            fill="#ffffff"
+            stroke="#94a3b8"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 272 L 652 358 L 480 444 L 308 358 Z"
+            fill="none"
+            stroke="#cbd5e1"
+            stroke-width="1"
+            stroke-dasharray="2 7"
+            opacity="0.7"
+          />
+          <g stroke="#cbd5e1" stroke-width="1" opacity="0.85">
+            <path d="M 308.57 372.29 V 378.29" />
+            <path d="M 651.43 372.29 V 378.29" />
+            <path d="M 337.14 386.57 V 392.57" />
+            <path d="M 622.86 386.57 V 392.57" />
+            <path d="M 365.71 400.86 V 406.86" />
+            <path d="M 594.29 400.86 V 406.86" />
+            <path d="M 394.29 415.14 V 421.14" />
+            <path d="M 565.71 415.14 V 421.14" />
+            <path d="M 422.86 429.43 V 435.43" />
+            <path d="M 537.14 429.43 V 435.43" />
+            <path d="M 451.43 443.71 V 449.71" />
+            <path d="M 508.57 443.71 V 449.71" />
+          </g>
+          <path
+            id="ht-l2-outline"
+            d="M 480 258 L 680 358 L 480 458 L 280 358 Z"
+            fill="none"
+            stroke="#0284c7"
+            stroke-opacity="0.72"
+            stroke-width="1.2"
+          />
+        </g>
+        <g class="ht-plate">
+          <path
+            d="M 280 200 L 480 300 L 480 312 L 280 212 Z"
+            fill="#e2e8f0"
+            stroke="#cbd5e1"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 300 L 680 200 L 680 212 L 480 312 Z"
+            fill="#edf1f6"
+            stroke="#cbd5e1"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 100 L 680 200 L 480 300 L 280 200 Z"
+            fill="#ffffff"
+            stroke="#94a3b8"
+            stroke-width="1"
+          />
+          <path
+            d="M 480 114 L 652 200 L 480 286 L 308 200 Z"
+            fill="none"
+            stroke="#cbd5e1"
+            stroke-width="1"
+            stroke-dasharray="2 7"
+            opacity="0.7"
+          />
+          <g stroke="#cbd5e1" stroke-width="1" opacity="0.85">
+            <path d="M 308.57 214.29 V 220.29" />
+            <path d="M 651.43 214.29 V 220.29" />
+            <path d="M 337.14 228.57 V 234.57" />
+            <path d="M 622.86 228.57 V 234.57" />
+            <path d="M 365.71 242.86 V 248.86" />
+            <path d="M 594.29 242.86 V 248.86" />
+            <path d="M 394.29 257.14 V 263.14" />
+            <path d="M 565.71 257.14 V 263.14" />
+            <path d="M 422.86 271.43 V 277.43" />
+            <path d="M 537.14 271.43 V 277.43" />
+            <path d="M 451.43 285.71 V 291.71" />
+            <path d="M 508.57 285.71 V 291.71" />
+          </g>
+          <path
+            id="ht-l3-outline"
+            d="M 480 100 L 680 200 L 480 300 L 280 200 Z"
+            fill="none"
+            stroke="#0284c7"
+            stroke-opacity="1"
+            stroke-width="1.2"
+          />
+        </g>
+
+        <g id="ht-traces">
+          <g stroke="#94a3b8" stroke-width="1.4" fill="none">
+            <path d="M 378 564 H 582" />
+            <path d="M 590 401 H 370" />
+            <path d="M 372 244 H 588" />
+          </g>
+          <path d="M 480 570 V 238" stroke="#94a3b8" stroke-width="1.4" fill="none" />
+          <path
+            d="M 400 550 V 564 M 560 551 V 564 M 400 389 V 401 M 500 389 V 401 M 586 376 V 401 M 440 232 V 244 M 552 230 V 244"
+            stroke="#94a3b8"
+            stroke-width="1.2"
+            fill="none"
+          />
+          <g stroke="#94a3b8" stroke-width="1">
+            <path d="M 378 560 V 568 M 582 560 V 568" />
+            <path d="M 370 397 V 405 M 590 397 V 405" />
+            <path d="M 372 240 V 248 M 588 240 V 248" />
+          </g>
+          <rect x="478" y="562" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="478" y="399" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="478" y="242" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="398" y="562" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="558" y="562" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="398" y="399" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="498" y="399" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="584" y="399" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="438" y="242" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <rect x="550" y="242" width="4" height="4" fill="#0284c7" opacity="0.55" />
+          <g
+            fill="none"
+            stroke="#0284c7"
+            stroke-width="1.2"
+            stroke-opacity="0.5"
+            style="opacity: 0"
+          >
+            <path id="ht-l1-accent" d="M 378 564 H 582" />
+            <path id="ht-l2-accent" d="M 590 401 H 370" />
+            <path id="ht-l3-accent" d="M 372 244 H 588" />
+            <path id="ht-spine-accent" d="M 480 570 V 238" />
+          </g>
+        </g>
+
+        <!-- data pulses (under the nodes, over traces) -->
+        <g id="ht-pulses">
+          <g id="ht-pulse-spine-a">
+            <rect x="-1.6" y="-11" width="3.2" height="22" rx="1.6" fill="#0284c7" />
+          </g>
+          <g id="ht-pulse-spine-b">
+            <rect x="-1.6" y="-11" width="3.2" height="22" rx="1.6" fill="#10b981" />
+          </g>
+          <g id="ht-pulse-spine-c">
+            <rect x="-1.6" y="-11" width="3.2" height="22" rx="1.6" fill="#0284c7" />
+          </g>
+          <g id="ht-pulse-l1">
+            <rect x="-11" y="-1.6" width="22" height="3.2" rx="1.6" fill="#10b981" />
+          </g>
+          <g id="ht-pulse-l2">
+            <rect x="-11" y="-1.6" width="22" height="3.2" rx="1.6" fill="#0284c7" />
+          </g>
+          <g id="ht-pulse-l3">
+            <rect x="-11" y="-1.6" width="22" height="3.2" rx="1.6" fill="#10b981" />
+          </g>
+        </g>
+
+        <!-- nodes -->
+        <g id="ht-nodes">
+          <g id="ht-node-waf">
+            <g>
+              <path
+                d="M 372.29 518 L 400 526 L 400 550 L 372.29 542 Z"
+                fill="#e2e8f0"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 400 526 L 427.71 518 L 427.71 542 L 400 550 Z"
+                fill="#edf1f6"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 400 494 L 427.71 502 L 427.71 518 L 400 526 L 372.29 518 L 372.29 502 Z"
+                fill="#ffffff"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+            </g>
+            <rect x="408" y="513" width="6" height="2" fill="#10b981" />
+            <path d="M 390 520 H 411" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 390 524 H 411" stroke="#cbd5e1" stroke-width="1" />
+          </g>
+          <g id="ht-node-lb">
+            <g>
+              <path
+                d="M 522 519 L 560 536 L 560 551 L 522 534 Z"
+                fill="#e2e8f0"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 560 536 L 598 519 L 598 534 L 560 551 Z"
+                fill="#edf1f6"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 560 502 L 598 519 L 560 536 L 522 519 Z"
+                fill="#ffffff"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+            </g>
+            <g>
+              <path
+                d="M 532 512 L 543 517 L 543 523 L 532 518 Z"
+                fill="#e2e8f0"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 543 517 L 554 512 L 554 518 L 543 523 Z"
+                fill="#edf1f6"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 543 507 L 554 512 L 543 517 L 532 512 Z"
+                fill="#ffffff"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+            </g>
+            <g>
+              <path
+                d="M 566 512 L 577 517 L 577 523 L 566 518 Z"
+                fill="#e2e8f0"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 577 517 L 588 512 L 588 518 L 577 523 Z"
+                fill="#edf1f6"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 577 507 L 588 512 L 577 517 L 566 512 Z"
+                fill="#ffffff"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+            </g>
+            <rect x="566" y="521" width="7" height="2" fill="#10b981" />
+          </g>
+          <g id="ht-node-app1">
+            <g>
+              <path
+                d="M 375 342 L 400 355 L 400 389 L 375 376 Z"
+                fill="#e2e8f0"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 400 355 L 425 342 L 425 376 L 400 389 Z"
+                fill="#edf1f6"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 400 329 L 425 342 L 400 355 L 375 342 Z"
+                fill="#ffffff"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+            </g>
+            <path d="M 403 350.5 H 422" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 378 350.5 H 397" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 403 359 H 422" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 378 359 H 397" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 403 367.5 H 422" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 378 367.5 H 397" stroke="#cbd5e1" stroke-width="1" />
+            <rect x="406" y="345" width="6" height="2" fill="#10b981" />
+          </g>
+          <g id="ht-node-app2">
+            <g>
+              <path
+                d="M 475 342 L 500 355 L 500 389 L 475 376 Z"
+                fill="#e2e8f0"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 500 355 L 525 342 L 525 376 L 500 389 Z"
+                fill="#edf1f6"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 500 329 L 525 342 L 500 355 L 475 342 Z"
+                fill="#ffffff"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+            </g>
+            <path d="M 503 350.5 H 522" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 478 350.5 H 497" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 503 359 H 522" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 478 359 H 497" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 503 367.5 H 522" stroke="#cbd5e1" stroke-width="1" />
+            <path d="M 478 367.5 H 497" stroke="#cbd5e1" stroke-width="1" />
+            <rect x="506" y="345" width="6" height="2" fill="#10b981" />
+          </g>
+          <g id="ht-node-cache">
+            <path
+              d="M 562 365 V 376 M 610 365 V 376 M 586 377 V 376"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <g>
+              <path
+                d="M 562 347 L 586 359 L 586 377 L 562 365 Z"
+                fill="#e2e8f0"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 586 359 L 610 347 L 610 365 L 586 377 Z"
+                fill="#edf1f6"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+              <path
+                d="M 586 335 L 610 347 L 586 359 L 562 347 Z"
+                fill="#ffffff"
+                stroke="#94a3b8"
+                stroke-width="1"
+              />
+            </g>
+            <rect x="591" y="349" width="6" height="2" fill="#0284c7" />
+          </g>
+          <g id="ht-node-pg">
+            <path
+              d="M 412 173 A 28 14 0 0 0 468 173 L 468 178 A 28 14 0 0 1 412 178 Z"
+              fill="#edf1f6"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <ellipse
+              cx="440"
+              cy="173"
+              rx="28"
+              ry="14"
+              fill="#ffffff"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <path
+              d="M 412 186 A 28 14 0 0 0 468 186 L 468 191 A 28 14 0 0 1 412 191 Z"
+              fill="#edf1f6"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <ellipse
+              cx="440"
+              cy="186"
+              rx="28"
+              ry="14"
+              fill="#ffffff"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <path
+              d="M 412 199 A 28 14 0 0 0 468 199 L 468 204 A 28 14 0 0 1 412 204 Z"
+              fill="#edf1f6"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <ellipse
+              cx="440"
+              cy="199"
+              rx="28"
+              ry="14"
+              fill="#ffffff"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <rect x="460" y="171" width="5" height="2" fill="#10b981" />
+          </g>
+          <g id="ht-node-pgr">
+            <path
+              d="M 529 188 A 23 12 0 0 0 575 188 L 575 193 A 23 12 0 0 1 529 193 Z"
+              fill="#edf1f6"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <ellipse
+              cx="552"
+              cy="188"
+              rx="23"
+              ry="12"
+              fill="#ffffff"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <path
+              d="M 529 201 A 23 12 0 0 0 575 201 L 575 206 A 23 12 0 0 1 529 206 Z"
+              fill="#edf1f6"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <ellipse
+              cx="552"
+              cy="201"
+              rx="23"
+              ry="12"
+              fill="#ffffff"
+              stroke="#94a3b8"
+              stroke-width="1"
+            />
+            <rect x="567" y="186" width="5" height="2" fill="#10b981" />
+          </g>
+          <text class="ht-node-label" x="400" y="487" text-anchor="middle">CF-EDGE-WAF</text>
+          <text class="ht-node-label" x="560" y="495" text-anchor="middle">LB-EDGE-01</text>
+          <text class="ht-node-label" x="400" y="322" text-anchor="middle">APP-MESH-01</text>
+          <text class="ht-node-label" x="500" y="322" text-anchor="middle">APP-MESH-02</text>
+          <text class="ht-node-label" x="586" y="328" text-anchor="middle">CACHE-01</text>
+          <text class="ht-node-label" x="440" y="152" text-anchor="middle">PG-PRIMARY</text>
+          <text class="ht-node-label" x="552" y="169" text-anchor="middle">PG-REPLICA</text>
+        </g>
+
+        <!-- selection reticle -->
+        <g id="ht-reticle">
+          <g stroke="#0284c7" stroke-width="1.2" fill="none">
+            <path d="M 358 504 V 496 H 372" />
+            <path d="M 428 496 H 442 V 504" />
+            <path d="M 442 540 V 548 H 428" />
+            <path d="M 372 548 H 358 V 540" />
+          </g>
+          <path
+            d="M 358 496 H 364 M 436 496 H 442"
+            stroke="#0284c7"
+            stroke-width="0.8"
+            opacity="0.35"
+          />
+        </g>
+      </g>
+
+      <!-- inspector -->
+      <g id="ht-inspector">
+        <rect
+          x="700.5"
+          y="76.5"
+          width="216"
+          height="118"
+          fill="#ffffff"
+          fill-opacity="0.97"
+          stroke="#94a3b8"
+          stroke-width="1"
+        />
+        <rect x="700.5" y="76.5" width="2" height="118" fill="#0284c7" opacity="0.55" />
+        <rect x="716" y="88" width="6" height="6" fill="none" stroke="#0284c7" stroke-width="1" />
+        <text class="ht-insp-title" x="730" y="95">INSPECTOR</text>
+        <text class="ht-insp-sub" x="900" y="95" text-anchor="end">AUTO</text>
+        <path d="M 700.5 106.5 H 916.5" stroke="#94a3b8" stroke-width="1" />
+        <g id="ht-insp-hl">
+          <rect x="700.5" y="106.5" width="216" height="29" fill="#edf1f6" fill-opacity="0.95" />
+          <rect x="700.5" y="106.5" width="2" height="29" fill="#0284c7" />
+        </g>
+        <g>
+          <rect x="716" y="118" width="3" height="3" fill="#10b981" />
+          <text class="ht-insp-id" id="ht-row1-id" x="726" y="126" fill="#0f1419">CF-EDGE-WAF</text>
+          <text class="ht-insp-val" x="906" y="126" text-anchor="end">2.4K RPS</text>
+          <rect x="716" y="146" width="3" height="3" fill="#10b981" opacity="0.6" />
+          <text class="ht-insp-id" id="ht-row2-id" x="726" y="154">APP-MESH-01</text>
+          <text class="ht-insp-val" x="906" y="154" text-anchor="end">38% CPU</text>
+          <rect x="716" y="174" width="3" height="3" fill="#10b981" opacity="0.6" />
+          <text class="ht-insp-id" id="ht-row3-id" x="726" y="182">PG-PRIMARY</text>
+          <text class="ht-insp-val" x="906" y="182" text-anchor="end">12ms LAG</text>
+        </g>
+      </g>
+
+      <g id="ht-meta">
+        <text class="ht-micro" x="32" y="684">ISO PROJECTION · OPT-C · DETERMINISTIC RENDER</text>
+        <text class="ht-micro" x="928" y="684" text-anchor="end">
+          960×720 · 30FPS · LOOP 08.00S
+        </text>
+        <text class="ht-micro" x="480" y="684" text-anchor="middle">REV 2.4.1</text>
+      </g>
+    </svg>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const q = (sel) => document.querySelector(sel);
+
+    /* stack breathe — one full period returns to 0 at t = 8 */
+    tl.fromTo(
+      '#ht-stack',
+      { y: 0 },
+      { y: -4, duration: 2, ease: 'sine.inOut', yoyo: true, repeat: 3 },
+      0,
+    );
+
+    /* cyan bus draw-in (stroke-dashoffset), retracts before the loop seam */
+    ['ht-l1-accent', 'ht-l2-accent', 'ht-l3-accent', 'ht-spine-accent'].forEach((id, i) => {
+      const el = q('#' + id);
+      const len = el.getTotalLength();
+      el.style.strokeDasharray = len;
+      tl.fromTo(
+        el,
+        { attr: { 'stroke-dashoffset': len }, opacity: 0 },
+        { attr: { 'stroke-dashoffset': 0 }, opacity: 0.62, duration: 0.9, ease: 'power2.inOut' },
+        0.22 + i * 0.12,
+      );
+      tl.to(el, { opacity: 0, duration: 0.32, ease: 'power1.in' }, 7.46 + i * 0.03);
+    });
+
+    /* travelling pulse lanes */
+    function lane(sel, x0, y0, x1, y1, starts, dur) {
+      const el = q(sel);
+      starts.forEach((t0) => {
+        tl.fromTo(
+          el,
+          { x: x0, y: y0 },
+          { x: x1, y: y1, duration: dur, ease: 'none', immediateRender: false },
+          t0,
+        );
+        tl.fromTo(
+          el,
+          { opacity: 0 },
+          { opacity: 1, duration: 0.1, ease: 'none', immediateRender: false },
+          t0,
+        );
+        tl.to(el, { opacity: 0, duration: 0.1, ease: 'none' }, t0 + dur - 0.1);
+      });
+    }
+
+    lane('#ht-pulse-spine-a', 480, 568, 480, 240, [0.3, 2.7, 5.1], 1.2);
+    lane('#ht-pulse-spine-b', 480, 568, 480, 240, [1.05, 3.45, 5.85], 1.2);
+    lane('#ht-pulse-spine-c', 480, 568, 480, 240, [1.8, 4.2, 6.6], 1.2);
+    lane('#ht-pulse-l1', 382, 564, 578, 564, [0.25, 1.85, 3.45, 5.05, 6.65], 1.0);
+    lane('#ht-pulse-l2', 586, 401, 374, 401, [0.55, 2.25, 3.95, 5.65], 1.4);
+    lane('#ht-pulse-l3', 376, 244, 584, 244, [0.4, 1.8, 3.2, 4.6, 6.0], 1.0);
+
+    /* selection reticle + inspector highlight */
+    const RET_APP = { x: 0, y: -164 };
+    const RET_PG = { x: 40, y: -318 };
+
+    tl.to('#ht-reticle', { x: RET_APP.x, y: RET_APP.y, duration: 0.5, ease: 'power2.inOut' }, 2.35);
+    tl.to('#ht-reticle', { x: RET_PG.x, y: RET_PG.y, duration: 0.5, ease: 'power2.inOut' }, 4.75);
+    tl.to('#ht-reticle', { x: 0, y: 0, duration: 0.5, ease: 'power2.inOut' }, 7.15);
+
+    tl.to('#ht-insp-hl', { y: 29, duration: 0.3, ease: 'power2.inOut' }, 2.9);
+    tl.to('#ht-insp-hl', { y: 58, duration: 0.3, ease: 'power2.inOut' }, 5.3);
+    tl.to('#ht-insp-hl', { y: 0, duration: 0.3, ease: 'power2.inOut' }, 7.7);
+
+    tl.to('#ht-row1-id', { attr: { fill: '#3e4754' }, duration: 0.2 }, 2.9);
+    tl.to('#ht-row2-id', { attr: { fill: '#0f1419' }, duration: 0.2 }, 2.9);
+    tl.to('#ht-row2-id', { attr: { fill: '#3e4754' }, duration: 0.2 }, 5.3);
+    tl.to('#ht-row3-id', { attr: { fill: '#0f1419' }, duration: 0.2 }, 5.3);
+    tl.to('#ht-row3-id', { attr: { fill: '#3e4754' }, duration: 0.2 }, 7.7);
+    tl.to('#ht-row1-id', { attr: { fill: '#0f1419' }, duration: 0.2 }, 7.7);
+
+    /* live telemetry — pure function of timeline time, periodic over 8s */
+    const rpsEl = q('#ht-rps');
+    const p95El = q('#ht-p95');
+    const errEl = q('#ht-err');
+    const TAU = Math.PI * 2;
+
+    function live() {
+      const t = tl.time();
+      const rps =
+        14.2 + 0.42 * Math.sin((TAU * t) / 2 + 0.6) + 0.16 * Math.sin((TAU * t) / 4 + 1.9);
+      const p95 = Math.round(
+        18 + 1.4 * Math.sin((TAU * t) / 4 + 0.2) + 0.6 * Math.sin((TAU * t) / 2 + 2.4),
+      );
+      const err = 0.02 + 0.006 * Math.sin((TAU * t) / 2 + 2.2);
+      rpsEl.textContent = rps.toFixed(1) + 'K';
+      p95El.textContent = p95 + 'ms';
+      errEl.textContent = Math.max(0, err).toFixed(2) + '%';
+    }
+
+    tl.to({ v: 0 }, { v: 1, duration: 8, ease: 'none', onUpdate: live }, 0);
+    live();
+
+    /* live dot + ring */
+    tl.fromTo(
+      '#ht-live-dot',
+      { opacity: 1 },
+      { opacity: 0.35, duration: 1, ease: 'sine.inOut', yoyo: true, repeat: 7 },
+      0,
+    );
+    tl.fromTo(
+      '#ht-live-ring',
+      { attr: { r: 5.5 }, opacity: 0.32 },
+      { attr: { r: 8 }, opacity: 0.08, duration: 2, ease: 'sine.inOut', yoyo: true, repeat: 3 },
+      0,
+    );
+
+    window.__timelines['hero-topology'] = tl;
+  </script>
+</template>

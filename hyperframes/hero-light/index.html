@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=960, height=720" />
+    <title>isoPulse — Hero Topology (Light)</title>
+    <script src="assets/vendor/gsap.min.js"></script>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 960px;
+        height: 720px;
+        overflow: hidden;
+        background: #f7f8fa;
+      }
+      #root {
+        position: relative;
+        width: 960px;
+        height: 720px;
+        background: #f7f8fa;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="hero"
+      data-start="0"
+      data-duration="8"
+      data-fps="30"
+      data-width="960"
+      data-height="720"
+    >
+      <div
+        id="hero-topology"
+        data-composition-id="hero-topology"
+        data-composition-src="compositions/hero-topology.html"
+        data-start="0"
+        data-duration="8"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="960"
+        data-height="720"
+      ></div>
+    </div>
+    <script>
+      window.__timelines['hero'] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

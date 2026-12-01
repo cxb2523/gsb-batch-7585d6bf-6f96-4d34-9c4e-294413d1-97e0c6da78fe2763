@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <polygon
+    points="32,38 56,48 32,58 8,48"
+    fill="#121315"
+    stroke="#38BDF8"
+    stroke-opacity="0.5"
+    stroke-width="2.6"
+    stroke-linejoin="round"
+  />
+  <polygon
+    points="32,23 56,33 32,43 8,33"
+    fill="#121315"
+    stroke="#38BDF8"
+    stroke-opacity="0.78"
+    stroke-width="2.6"
+    stroke-linejoin="round"
+  />
+  <polygon
+    points="32,8 56,18 32,28 8,18"
+    fill="#121315"
+    stroke="#38BDF8"
+    stroke-width="2.8"
+    stroke-linejoin="round"
+  />
+  <line x1="32" y1="18" x2="32" y2="48" stroke="#ECEEEF" stroke-width="2.2" stroke-dasharray="3.5 3" />
+  <circle cx="32" cy="18" r="3.4" fill="#38BDF8" />
+  <circle cx="32" cy="48" r="3.2" fill="#34D399" />
+</svg>

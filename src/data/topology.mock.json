@@ -1,0 +1,103 @@
+{
+  "groups": [
+    {
+      "id": "edge",
+      "label": "EDGE",
+      "color": "#2C3036",
+      "bounds": [-7, -2.5, 4, 5]
+    },
+    {
+      "id": "dmz",
+      "label": "DMZ",
+      "color": "#2C3036",
+      "bounds": [-2, -2.5, 4, 5]
+    },
+    {
+      "id": "core",
+      "label": "CORE CLUSTER",
+      "color": "#2C3036",
+      "bounds": [3, -4.5, 8.5, 9]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "cf-edge",
+      "label": "CF-EDGE-WAF",
+      "type": "cdn",
+      "groupId": "edge",
+      "position": [-5, 0]
+    },
+    {
+      "id": "lb-01",
+      "label": "LB-INGRESS-01",
+      "type": "lb",
+      "groupId": "dmz",
+      "position": [0, 0]
+    },
+    {
+      "id": "app-01",
+      "label": "APP-NODE-01",
+      "type": "server",
+      "groupId": "core",
+      "position": [5, -2.2]
+    },
+    {
+      "id": "app-02",
+      "label": "APP-NODE-02",
+      "type": "server",
+      "groupId": "core",
+      "position": [5, 2.2]
+    },
+    {
+      "id": "pg-primary",
+      "label": "PG-PRIMARY",
+      "type": "db",
+      "groupId": "core",
+      "position": [9.5, -2.2]
+    },
+    {
+      "id": "redis-01",
+      "label": "REDIS-CACHE-01",
+      "type": "cache",
+      "groupId": "core",
+      "position": [9.5, 2.2]
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-cf-lb",
+      "from": "cf-edge",
+      "to": "lb-01"
+    },
+    {
+      "id": "e-lb-app1",
+      "from": "lb-01",
+      "to": "app-01"
+    },
+    {
+      "id": "e-lb-app2",
+      "from": "lb-01",
+      "to": "app-02"
+    },
+    {
+      "id": "e-app1-pg",
+      "from": "app-01",
+      "to": "pg-primary"
+    },
+    {
+      "id": "e-app2-pg",
+      "from": "app-02",
+      "to": "pg-primary"
+    },
+    {
+      "id": "e-app1-redis",
+      "from": "app-01",
+      "to": "redis-01"
+    },
+    {
+      "id": "e-app2-redis",
+      "from": "app-02",
+      "to": "redis-01"
+    }
+  ]
+}

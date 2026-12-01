@@ -1,0 +1,550 @@
+---
+import Layout from '../layouts/Layout.astro';
+import ThemeToggle from './ThemeToggle.vue';
+import { readCmsState, shouldUsePublicDemoDb } from '../core/cms/store';
+import { localizePath, LOCALE_OPTIONS, workspaceCopy, type Locale } from '../core/i18n';
+
+interface Props {
+  canonicalPath?: string;
+  showOverviewLink?: boolean;
+}
+
+const { canonicalPath = '/workspace', showOverviewLink = false } = Astro.props;
+
+const locale: Locale = Astro.locals.locale ?? 'en';
+const copy = workspaceCopy[locale];
+
+const authEnabled = Astro.locals.authEnabled;
+const user = Astro.locals.user;
+const canEdit = !authEnabled || user?.role === 'admin' || user?.role === 'editor';
+const datasetMode = shouldUsePublicDemoDb(authEnabled, user) ? 'demo' : 'instance';
+
+const cms = await readCmsState({ demo: shouldUsePublicDemoDb(authEnabled, user) });
+const nodeCount = cms.topology.nodes.length;
+const edgeCount = cms.topology.edges.length;
+const groupCount = cms.topology.groups.length;
+const projectCount = cms.projects.length;
+const pageCount = cms.pages?.length ?? 0;
+const categoryCount = cms.categories.length;
+---
+
+<Layout
+  title={copy.metaTitle}
+  description={copy.metaDescription}
+  canonicalPath={canonicalPath}
+>
+  <main
+    class="relative flex h-dvh w-screen flex-col overflow-y-auto bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+    style="background-image: linear-gradient(to right, color-mix(in srgb, var(--border-subtle) 35%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--border-subtle) 35%, transparent) 1px, transparent 1px); background-size: 32px 32px;"
+  >
+    <header
+      class="z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel-translucent)] px-3 sm:px-4"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <a
+          href={localizePath('/', locale)}
+          class="flex shrink-0 items-center gap-2 rounded-sm transition-opacity duration-[120ms] ease-out hover:opacity-80"
+          aria-label={copy.homeAria}
+        >
+          <img src="/logo.svg" alt="isoPulse" width="22" height="22" class="h-[22px] w-[22px] shrink-0" />
+          <span
+            class="hidden font-mono-tech text-[13px] font-medium uppercase tracking-[0.12em] text-[var(--text-primary)] sm:inline"
+          >
+            iso<span class="text-[var(--brand-primary)]">Pulse</span>
+          </span>
+        </a>
+
+        <span class="hidden h-4 w-px bg-[var(--border-subtle)] sm:block" aria-hidden="true"></span>
+
+        <nav class="flex min-w-0 items-center gap-1 overflow-x-auto" aria-label={copy.modulesAria}>
+          <a
+            href={localizePath('/workspace', locale)}
+            class="flex h-7 shrink-0 items-center rounded-sm border border-[var(--brand-primary)] bg-[var(--bg-elevated)] px-1.5 font-mono-tech text-[9px] uppercase tracking-[0.08em] text-[var(--brand-primary)] transition-colors duration-[120ms] ease-out sm:px-2 sm:text-[10px]"
+            aria-current="page"
+          >
+            {copy.nav.workspace}
+          </a>
+          <a
+            href={localizePath('/viewer', locale)}
+            class="flex h-7 shrink-0 items-center rounded-sm border border-transparent px-1.5 font-mono-tech text-[9px] uppercase tracking-[0.08em] text-[var(--text-secondary)] transition-colors duration-[120ms] ease-out hover:border-[var(--border-subtle)] hover:text-[var(--text-primary)] sm:px-2 sm:text-[10px]"
+          >
+            {copy.nav.viewer}
+          </a>
+          <a
+            href={localizePath('/docs', locale)}
+            class="flex h-7 shrink-0 items-center rounded-sm border border-transparent px-1.5 font-mono-tech text-[9px] uppercase tracking-[0.08em] text-[var(--text-secondary)] transition-colors duration-[120ms] ease-out hover:border-[var(--border-subtle)] hover:text-[var(--text-primary)] sm:px-2 sm:text-[10px]"
+          >
+            {copy.nav.docs}
+          </a>
+          <a
+            href={localizePath(authEnabled && !canEdit ? '/login' : '/cms', locale)}
+            class:list={[
+              'flex h-7 shrink-0 items-center gap-1 rounded-sm border px-1.5 font-mono-tech text-[9px] uppercase tracking-[0.08em] transition-colors duration-[120ms] ease-out sm:px-2 sm:text-[10px]',
+              authEnabled && !canEdit
+                ? 'border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:text-[var(--text-secondary)]'
+                : 'border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:text-[var(--text-primary)]',
+            ]}
+            title={authEnabled && !canEdit ? copy.editorLockedTitle : undefined}
+          >
+            {
+              authEnabled && !canEdit && (
+                <svg
+                  width="9"
+                  height="9"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="4" y="10" width="16" height="10" rx="1" />
+                  <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+                </svg>
+              )
+            }
+            {copy.nav.editor}
+          </a>
+        </nav>
+      </div>
+
+      <div class="hidden min-w-0 flex-1 items-center justify-center gap-2 md:flex"></div>
+
+      <div class="flex shrink-0 items-center gap-1.5">
+        {
+          datasetMode === 'demo' && (
+            <span class="hidden h-7 items-center gap-1.5 rounded-sm border border-[var(--status-degraded)] bg-[var(--status-degraded)]/10 px-2 font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--status-degraded)] sm:flex">
+              <span class="h-1.5 w-1.5 rounded-full bg-[var(--status-degraded)]" aria-hidden="true" />
+              {copy.nav.demoDb}
+            </span>
+          )
+        }
+        {
+          authEnabled && user !== null && (
+            <span class="hidden h-7 items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 font-mono-tech text-[10px] uppercase tracking-[0.06em] text-[var(--text-secondary)] sm:flex">
+              <span class="h-1.5 w-1.5 rounded-full bg-[var(--status-healthy)]" aria-hidden="true" />
+              <span class="max-w-[96px] truncate">{user.username}</span>
+              <span class="text-[var(--text-muted)]" aria-hidden="true">
+                ·
+              </span>
+              <span class="text-[var(--text-primary)]">{user.role.toUpperCase()}</span>
+            </span>
+          )
+        }
+        {
+          authEnabled && user === null && (
+            <a
+              href={`${localizePath('/login', locale)}?next=${encodeURIComponent(localizePath(canonicalPath, locale))}`}
+              class="flex h-7 shrink-0 items-center rounded-sm border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-primary)] transition-colors duration-[120ms] ease-out hover:border-[var(--accent-select)]"
+            >
+              {copy.nav.signIn}
+            </a>
+          )
+        }
+
+        <!-- Settings gear dropdown (Theme + Language + Logout) -->
+        <div id="ws-settings" class="relative shrink-0">
+          <button
+            type="button"
+            id="ws-settings-btn"
+            aria-expanded="false"
+            aria-haspopup="menu"
+            aria-label={locale === 'es' ? 'Ajustes' : 'Settings'}
+            title={locale === 'es' ? 'Ajustes' : 'Settings'}
+            class="flex h-7 w-7 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors duration-[120ms] ease-out hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+              />
+            </svg>
+          </button>
+
+          <div
+            id="ws-settings-menu"
+            role="menu"
+            class="absolute right-0 top-9 z-50 hidden w-56 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-panel)] p-2.5 shadow-lg"
+          >
+            <div class="flex items-center justify-between gap-2 pb-2">
+              <span class="font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                {locale === 'es' ? 'Tema' : 'Theme'}
+              </span>
+              <ThemeToggle client:only="vue" />
+            </div>
+
+            <div class="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] py-2">
+              <span class="font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                {copy.languageAria}
+              </span>
+              <div class="relative flex items-center">
+                <select
+                  data-locale-select
+                  aria-label={copy.languageAria}
+                  class="h-7 cursor-pointer appearance-none rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] pr-6 pl-2 font-mono-tech text-[10px] uppercase tracking-[0.06em] text-[var(--text-primary)] outline-none transition-colors duration-[120ms] ease-out hover:border-[var(--border-strong)] focus:border-[var(--brand-primary)]"
+                >
+                  {
+                    LOCALE_OPTIONS.map((opt) => (
+                      <option value={opt.code} selected={opt.code === locale}>
+                        {opt.short} · {opt.nativeName}
+                      </option>
+                    ))
+                  }
+                </select>
+                <svg
+                  class="pointer-events-none absolute right-1.5 h-3 w-3 text-[var(--text-muted)]"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </div>
+            </div>
+
+            {
+              authEnabled && user !== null && (
+                <div class="border-t border-[var(--border-subtle)] pt-2">
+                  <div class="mb-2 flex items-center justify-between font-mono-tech text-[10px]">
+                    <span class="uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                      {locale === 'es' ? 'Sesión' : 'Session'}
+                    </span>
+                    <span class="truncate text-[var(--text-primary)]">
+                      {user.username} · {user.role.toUpperCase()}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    id="logout-button"
+                    class="flex h-7 w-full items-center justify-center rounded-sm border border-[var(--border-strong)] bg-[var(--bg-elevated)] font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-secondary)] transition-colors duration-[120ms] ease-out hover:border-[var(--status-down)] hover:text-[var(--status-down)]"
+                  >
+                    {copy.nav.logout}
+                  </button>
+                </div>
+              )
+            }
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <section class="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-8 sm:px-6 lg:py-10">
+      <div class="mb-6 sm:mb-8">
+        <p class="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[var(--brand-primary)]">
+          {copy.hero.kicker}
+        </p>
+        <h1 class="mt-2 text-[22px] font-medium tracking-[-0.01em] text-[var(--text-primary)] sm:text-[28px]">
+          {copy.hero.heading}
+        </h1>
+        <p class="mt-1.5 max-w-2xl text-[13px] leading-[1.5] text-[var(--text-secondary)]">
+          {copy.hero.subtitle}
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <!-- 01 VIEWER -->
+        <a
+          href={localizePath('/viewer', locale)}
+          class="group flex flex-col justify-between rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 transition-colors duration-[120ms] ease-out hover:border-[var(--brand-primary)]"
+        >
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                {copy.cards.viewer.kicker}
+              </span>
+              <span class="h-2 w-2 rounded-full bg-[var(--status-healthy)]" aria-hidden="true"></span>
+            </div>
+
+            <div
+              class="my-5 flex h-28 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] transition-colors duration-[120ms] ease-out group-hover:border-[var(--brand-primary)]/60"
+            >
+              <svg width="72" height="72" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <polygon
+                  points="32,12 58,27 32,42 6,27"
+                  fill="var(--bg-panel)"
+                  stroke="var(--brand-primary)"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                />
+                <polyline
+                  points="20,27 32,34 44,27"
+                  stroke="var(--brand-primary)"
+                  stroke-opacity="0.7"
+                  stroke-width="1.6"
+                  stroke-linejoin="round"
+                />
+                <polygon
+                  points="20,21 25,24 20,27 15,24"
+                  fill="var(--bg-elevated)"
+                  stroke="var(--text-primary)"
+                  stroke-width="1.3"
+                />
+                <polygon
+                  points="44,21 49,24 44,27 39,24"
+                  fill="var(--bg-elevated)"
+                  stroke="var(--text-primary)"
+                  stroke-width="1.3"
+                />
+                <polygon points="32,14 38,17.5 32,21 26,17.5" fill="var(--brand-primary)" />
+                <circle cx="32" cy="34" r="2.6" fill="var(--brand-pulse)" />
+              </svg>
+            </div>
+
+            <h2 class="font-mono-tech text-[18px] font-medium uppercase tracking-[0.06em] text-[var(--text-primary)]">
+              {copy.cards.viewer.title}
+            </h2>
+            <p class="mt-1.5 text-[12px] leading-[1.5] text-[var(--text-secondary)]">
+              {copy.cards.viewer.body}
+            </p>
+          </div>
+
+          <div class="mt-5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
+            <span class="font-mono-tech text-[10px] tabular-nums text-[var(--text-muted)]">
+              {nodeCount} {copy.units.nodes} · {edgeCount} {copy.units.edges}
+            </span>
+            <span
+              class="font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--brand-primary)] transition-transform duration-[120ms] ease-out group-hover:translate-x-0.5"
+            >
+              {copy.labels.open}
+            </span>
+          </div>
+        </a>
+
+        <!-- 02 DOCS -->
+        <a
+          href={localizePath('/docs', locale)}
+          class="group flex flex-col justify-between rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 transition-colors duration-[120ms] ease-out hover:border-[var(--brand-primary)]"
+        >
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                {copy.cards.docs.kicker}
+              </span>
+              <span class="h-2 w-2 rounded-full bg-[var(--brand-primary)]" aria-hidden="true"></span>
+            </div>
+
+            <div
+              class="my-5 flex h-28 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] transition-colors duration-[120ms] ease-out group-hover:border-[var(--brand-primary)]/60"
+            >
+              <svg width="72" height="72" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <polygon
+                  points="32,37 54,47 32,57 10,47"
+                  fill="var(--bg-panel)"
+                  stroke="var(--brand-primary)"
+                  stroke-opacity="0.45"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                />
+                <polygon
+                  points="32,23 54,33 32,43 10,33"
+                  fill="var(--bg-panel)"
+                  stroke="var(--brand-primary)"
+                  stroke-opacity="0.72"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                />
+                <polygon
+                  points="32,9 54,19 32,29 10,19"
+                  fill="var(--bg-panel)"
+                  stroke="var(--brand-primary)"
+                  stroke-width="2"
+                  stroke-linejoin="round"
+                />
+                <line
+                  x1="32"
+                  y1="19"
+                  x2="32"
+                  y2="47"
+                  stroke="var(--text-primary)"
+                  stroke-width="1.6"
+                  stroke-dasharray="3 2.5"
+                />
+                <circle cx="32" cy="19" r="2.8" fill="var(--brand-primary)" />
+                <circle cx="32" cy="47" r="2.6" fill="var(--brand-pulse)" />
+              </svg>
+            </div>
+
+            <h2 class="font-mono-tech text-[18px] font-medium uppercase tracking-[0.06em] text-[var(--text-primary)]">
+              {copy.cards.docs.title}
+            </h2>
+            <p class="mt-1.5 text-[12px] leading-[1.5] text-[var(--text-secondary)]">
+              {copy.cards.docs.body}
+            </p>
+          </div>
+
+          <div class="mt-5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
+            <span class="font-mono-tech text-[10px] tabular-nums text-[var(--text-muted)]">
+              {projectCount} {copy.units.projects} · {pageCount} {copy.units.runbooks}
+            </span>
+            <span
+              class="font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--brand-primary)] transition-transform duration-[120ms] ease-out group-hover:translate-x-0.5"
+            >
+              {copy.labels.open}
+            </span>
+          </div>
+        </a>
+
+        <!-- 03 EDITOR / CMS -->
+        <a
+          href={localizePath('/cms', locale)}
+          class="group flex flex-col justify-between rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 transition-colors duration-[120ms] ease-out hover:border-[var(--brand-primary)]"
+        >
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                {copy.cards.editor.kicker}
+              </span>
+              <span class="h-2 w-2 rounded-full bg-[var(--accent-signal)]" aria-hidden="true"></span>
+            </div>
+
+            <div
+              class="my-5 flex h-28 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] transition-colors duration-[120ms] ease-out group-hover:border-[var(--brand-primary)]/60"
+            >
+              <svg width="72" height="72" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <rect
+                  x="9"
+                  y="11"
+                  width="46"
+                  height="42"
+                  rx="2"
+                  fill="var(--bg-panel)"
+                  stroke="var(--border-strong)"
+                  stroke-width="1.6"
+                />
+                <rect
+                  x="15"
+                  y="17"
+                  width="14"
+                  height="11"
+                  rx="1"
+                  fill="var(--bg-elevated)"
+                  stroke="var(--brand-primary)"
+                  stroke-width="1.8"
+                />
+                <rect
+                  x="35"
+                  y="36"
+                  width="14"
+                  height="11"
+                  rx="1"
+                  fill="var(--bg-elevated)"
+                  stroke="var(--brand-pulse)"
+                  stroke-width="1.8"
+                />
+                <polyline
+                  points="29,22.5 42,22.5 42,36"
+                  stroke="var(--text-secondary)"
+                  stroke-width="1.6"
+                  stroke-linejoin="round"
+                />
+                <rect
+                  x="13"
+                  y="35"
+                  width="16"
+                  height="12"
+                  stroke="var(--brand-primary)"
+                  stroke-dasharray="2.5 2"
+                  stroke-width="1.2"
+                />
+              </svg>
+            </div>
+
+            <h2 class="font-mono-tech text-[18px] font-medium uppercase tracking-[0.06em] text-[var(--text-primary)]">
+              {copy.cards.editor.title}
+            </h2>
+            <p class="mt-1.5 text-[12px] leading-[1.5] text-[var(--text-secondary)]">
+              {copy.cards.editor.body}
+            </p>
+          </div>
+
+          <div class="mt-5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
+            <span class="font-mono-tech text-[10px] tabular-nums text-[var(--text-muted)]">
+              {groupCount} {copy.units.zones} · {categoryCount} {copy.units.categories}
+            </span>
+            <span
+              class="font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--brand-primary)] transition-transform duration-[120ms] ease-out group-hover:translate-x-0.5"
+            >
+              {authEnabled && !canEdit ? copy.labels.loginRequired : copy.labels.open}
+            </span>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <footer
+      class="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-panel-translucent)] px-4 py-2.5 font-mono-tech text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)] sm:px-6"
+    >
+      <span class="tabular-nums text-[var(--text-secondary)]">
+        {nodeCount} N / {groupCount} G / {edgeCount} E
+      </span>
+      <span class="tabular-nums">{copy.footer.right}</span>
+    </footer>
+
+    <script is:inline>
+      (function () {
+        var wrap = document.getElementById('ws-settings');
+        var btn = document.getElementById('ws-settings-btn');
+        var menu = document.getElementById('ws-settings-menu');
+        if (wrap && btn && menu) {
+          function setOpen(open) {
+            menu.classList.toggle('hidden', !open);
+            btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+          }
+          btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            setOpen(menu.classList.contains('hidden'));
+          });
+          document.addEventListener('click', function (e) {
+            if (!wrap.contains(e.target)) setOpen(false);
+          });
+          document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') setOpen(false);
+          });
+        }
+
+        document.getElementById('logout-button')?.addEventListener('click', async () => {
+          try {
+            await fetch('/api/auth/logout', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+            });
+          } finally {
+            window.location.reload();
+          }
+        });
+      })();
+    </script>
+
+    <script>
+      import { isLocale, switchLocaleInPath } from '../core/i18n';
+
+      const localeSelects = document.querySelectorAll<HTMLSelectElement>('[data-locale-select]');
+      for (const select of localeSelects) {
+        select.addEventListener('change', () => {
+          const nextLocale = select.value;
+          if (!isLocale(nextLocale)) return;
+          document.cookie = `isopulse-lang=${nextLocale}; path=/; max-age=31536000; samesite=lax`;
+          window.location.assign(
+            switchLocaleInPath(window.location.pathname, window.location.search, nextLocale),
+          );
+        });
+      }
+    </script>
+  </main>
+</Layout>

@@ -1,0 +1,60 @@
+# isoPulse
+
+> Open-source, self-hosted 3D isometric network topology viewer, real-time multi-source telemetry aggregator, 2D CAD topology editor, and infrastructure documentation portal. Built with Astro, Vue 3, pure Three.js, Tailwind CSS, and SQLite (WAL).
+
+- Website: https://isopulse.cutillaslab.xyz
+- Repository: https://github.com/cuti27/isoPulse
+- License: Apache-2.0 (by Cuti27 / cuti27)
+- Sponsors: https://github.com/sponsors/cuti27
+
+## What makes isoPulse different
+
+Unlike cloud-only diagramming tools (Lucidchart, Cloudcraft, Miro) or heavy enterprise APM suites (Datadog, Dynatrace), isoPulse combines **living architecture diagrams, real-time telemetry, and Markdown runbooks** in a single self-hosted container with zero external network dependencies:
+
+1. **Pure Three.js Precision CAD 3D Engine (decoupled from UI):**
+   - Renders 8 distinct procedural isometric silhouettes (`internet`, `cdn`, `lb`, `frontend`, `server`, `db`, `cache`, `storage`) with crisp `LineSegments2` outlines and neutral architectural surfaces.
+   - Automatic **PCB-style orthogonal shared bus trunk routing** (`computeBusTrunks`) so dense topologies remain legible instead of turning into spaghetti diagrams.
+   - GPU-instanced particle flow (`InstancedMesh`, single draw call) driven by live RPS and error-rate telemetry, plus 3D `DRAG LAYOUT` with grid snapping and instant `FIT VIEW`.
+2. **Real Multi-Source Telemetry with SSR Secret Vault & Anti-SSRF:**
+   - Built-in server-side connectors: **ActiveProbe** (HTTP/HTTPS + TLS expiry + TCP connect, zero keys required), **Glances** (v4/v3 autodetect for host/container CPU, RAM, disk, and network), **Portainer Swarm** (service replica health `running/desired`), **Cloudflare** (GraphQL Analytics + Load Balancer, zero PII, with graph-level `DERIVED` flow propagation), and **Zabbix 6/7** (JSON-RPC auto-auth, host discovery, and High/Disaster trigger reflection).
+   - Configurable via the admin-only `SOURCES` tab in `/cms` using write-only **AES-256-GCM** encrypted secrets or `${ENV_VAR}` references, strict anti-SSRF cloud-metadata blocking (`169.254.169.254`, IPv6 link-local/IMDSv6), TTL caching, and idle pause.
+   - `TelemetryAggregator` merges partial metrics per node/edge with field-level `sourceId` and honest provenance badges (`MEASURED`, `DERIVED`, `HEARTBEAT`, `SIMULATED`) plus `LIVE | SIMULATE` mode switching.
+3. **2D CAD Topology CMS, Auto-Filtered 3D Docs Portal & Optional MCP Server:**
+   - Visual 2D canvas editor (`/cms`) with box/multi-select, copy/paste, resizable zone groups with inherited colors/categories, N:M project mapping, 4-dimension categorization (`Environment`, `Provider`, `Service`, `General`), per-node collapsible `TELEMETRY` bindings (with Zabbix host `DISCOVER`), and secret-free JSON Import/Export.
+   - Full-screen Markdown documentation & runbook portal (`/docs`) with XSS-sanitized rendering and an embedded 3D mini-viewer that automatically filters and shrinks zone groups to fit the selected project or node.
+   - Optional opt-in **MCP Server** (`POST /api/mcp`, Streamable HTTP JSON-RPC 2.0, enabled via `ISOPULSE_MCP_ENABLED=true`) with scoped Bearer tokens (`read`, `write`, `admin`), CAD auto-layout, Audit Log attribution, and `/.well-known/mcp/server-card.json`.
+4. **Single-Container Self-Hosted, Bilingual (EN/ES) & GDPR-Ready by Default:**
+   - Runs as a single Docker container backed by SQLite in WAL mode via Drizzle ORM (`data/isopulse.db`) plus an isolated public demo database (`data/isopulse-demo.db`) so anonymous visitors in public mode never touch or observe real instance data.
+   - Path-based i18n (`/en/...` and `/es/...`) with automatic client `Accept-Language` detection, `hreflang` SEO tags, and a scalable multi-language navbar dropdown.
+   - Optional lightweight RBAC (`admin`, `editor`, `viewer`) with `scrypt` password hashing, revocable server-side sessions, proxy-aware CSRF checks, and an immutable Audit Log.
+   - 100% self-hosted fonts (`@fontsource/ibm-plex-sans`, `@fontsource/ibm-plex-mono`) — verified by Playwright E2E zero-external-requests tests (zero third-party CDNs, zero trackers, zero phone-home).
+
+## Application Routes
+
+All user-facing pages are served under `/en/...` and `/es/...` (root `/` redirects automatically based on client `Accept-Language` or `isopulse-lang` cookie):
+
+- `/en/`, `/es/` — Public product overview (when `ISOPULSE_PUBLIC_LANDING=true`) or Workspace launcher (default for self-hosting).
+- `/en/workspace`, `/es/workspace` — Workspace launcher with live node/zone/project/runbook counts and quick access to Viewer, Docs, and Editor.
+- `/en/viewer`, `/es/viewer` — Full-screen interactive 3D isometric topology viewer (`LIVE` / `SIMULATE`, link layers, filters, incident simulator, and contextual inspector).
+- `/en/docs`, `/es/docs` — Full-screen infrastructure documentation & Markdown runbook portal with auto-filtered 3D mini-viewer.
+- `/en/guide`, `/es/guide` — Official product documentation: Docker/Swarm deployment, environment variables, telemetry connectors, RBAC auth, HTTP endpoints, and GDPR verification.
+- `/en/cms`, `/es/cms` — 2D CAD topology editor, projects & categories manager, admin `SOURCES` connector vault, and `ACCESS` user/audit log console.
+- `/en/login`, `/es/login` — Precision CAD sign-in page when `ISOPULSE_AUTH_ENABLED=true`.
+
+## Quick Self-Host Deployment
+
+```bash
+docker compose up -d
+```
+
+Default image: `ghcr.io/cuti27/isopulse:latest` (port `4321`, persistent volume `/app/data`, healthcheck `GET /api/metrics`).
+
+## Ideal Use Cases
+
+- Platform engineering and DevOps teams documenting multi-cloud or homelab infrastructure alongside live metrics.
+- SRE teams connecting Markdown runbooks directly to the affected network topology.
+- Privacy-conscious European organizations needing GDPR-compliant, air-gapped or on-premise architecture visibility without per-seat SaaS lock-in.
+
+## Attribution & License
+
+isoPulse is open-source software licensed under the **Apache License 2.0**. Commercial and private use, modification, and redistribution are permitted while preserving the `LICENSE` and `NOTICE` attribution to **Cuti27 (`cuti27`)**.

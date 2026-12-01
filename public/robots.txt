@@ -1,0 +1,12 @@
+User-agent: *
+Allow: /
+Allow: /workspace
+Allow: /viewer
+Allow: /docs
+Allow: /guide
+Allow: /llms.txt
+Disallow: /api/
+Disallow: /cms
+Disallow: /login
+
+Sitemap: https://isopulse.cutillaslab.xyz/sitemap.xml

@@ -1,0 +1,38 @@
+# Dependencies & build output
+node_modules/
+dist/
+.astro/
+
+# Environment variables (keep template tracked)
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases & personal topology state
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/cms-state.json
+
+# Test, coverage & Playwright artifacts
+coverage/
+test-results/
+playwright-report/
+blob-report/
+.playwright-mcp/
+
+# HyperFrames cache / render scratch
+.hyperframes/
+hyperframes/**/out/
+hyperframes/**/node_modules/
+
+# OS, logs & editors
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.idea/

@@ -1,0 +1,68 @@
+{
+  "name": "isopulse",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted 3D isometric network topology viewer, real-time multi-source telemetry aggregator, 2D CAD editor, and infrastructure documentation portal.",
+  "keywords": [
+    "astro",
+    "documentation",
+    "infrastructure",
+    "isometric",
+    "network-topology",
+    "observability",
+    "self-hosted",
+    "sqlite",
+    "threejs",
+    "vue"
+  ],
+  "homepage": "https://isopulse.cutillaslab.xyz",
+  "license": "Apache-2.0",
+  "author": "Cuti27 <https://github.com/cuti27>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cuti27/isoPulse.git"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env ./node_modules/astro/bin/astro.mjs dev",
+    "build": "astro build",
+    "preview": "node --env-file-if-exists=.env ./node_modules/astro/bin/astro.mjs preview",
+    "check": "tsc --noEmit",
+    "lint": "oxlint --type-aware",
+    "lint:fix": "oxlint --type-aware --fix",
+    "format": "oxfmt --write .",
+    "format:check": "oxfmt --check .",
+    "check:all": "tsc --noEmit && oxlint --type-aware && oxfmt --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:all": "pnpm test && pnpm build && pnpm test:e2e"
+  },
+  "dependencies": {
+    "@astrojs/node": "latest",
+    "@astrojs/vue": "latest",
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@fontsource/ibm-plex-sans": "^5.3.0",
+    "@libsql/client": "^0.18.0",
+    "@tailwindcss/vite": "latest",
+    "astro": "latest",
+    "drizzle-orm": "^0.45.4",
+    "motion": "^14.14.0",
+    "tailwindcss": "latest",
+    "three": "latest",
+    "vue": "latest"
+  },
+  "devDependencies": {
+    "@astrojs/check": "latest",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11",
+    "@types/three": "latest",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "typescript": "latest",
+    "vitest": "^5.1.2",
+    "vue-tsc": "latest"
+  },
+  "packageManager": "pnpm@11.1.2"
+}

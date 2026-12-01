@@ -1,0 +1,268 @@
+---
+import '@fontsource/ibm-plex-sans/400.css';
+import '@fontsource/ibm-plex-sans/500.css';
+import '@fontsource/ibm-plex-mono/400.css';
+import '@fontsource/ibm-plex-mono/500.css';
+import '../styles/global.css';
+import { localizePath, type Locale } from '../core/i18n';
+
+interface Props {
+  title?: string;
+  description?: string;
+  canonicalPath?: string;
+  ogImage?: string;
+  jsonLd?: Record<string, unknown> | Record<string, unknown>[];
+  noindex?: boolean;
+  allowScroll?: boolean;
+}
+
+const DEFAULT_SITE_URL = 'https://isopulse.cutillaslab.xyz';
+const DEFAULT_DESCRIPTION =
+  'Self-hosted 3D isometric network topology viewer, real-time multi-source telemetry aggregator, 2D CAD editor, and infrastructure documentation portal.';
+
+const {
+  title = 'isoPulse',
+  description = DEFAULT_DESCRIPTION,
+  canonicalPath,
+  ogImage = '/og-image.png',
+  jsonLd,
+  noindex = false,
+  allowScroll = false,
+} = Astro.props;
+
+const configuredSiteUrl = process.env.ISOPULSE_SITE_URL?.trim();
+const siteOrigin = (() => {
+  const candidate = configuredSiteUrl && configuredSiteUrl.length > 0 ? configuredSiteUrl : DEFAULT_SITE_URL;
+  try {
+    return new URL(candidate).origin;
+  } catch {
+    return DEFAULT_SITE_URL;
+  }
+})();
+
+const resolvedPath = canonicalPath ?? Astro.url.pathname;
+const locale: Locale = Astro.locals.locale ?? 'en';
+const localizedPath = localizePath(resolvedPath, locale);
+const canonicalUrl = `${siteOrigin}${localizedPath}`;
+const alternateUrls = {
+  en: `${siteOrigin}${localizePath(resolvedPath, 'en')}`,
+  es: `${siteOrigin}${localizePath(resolvedPath, 'es')}`,
+};
+const ogImageUrl = ogImage.startsWith('http') ? ogImage : `${siteOrigin}${ogImage}`;
+const jsonLdList = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
+---
+
+<!doctype html>
+<html
+  lang={locale}
+  class={allowScroll ? 'is-scrollable min-h-full overflow-x-clip' : 'h-full overflow-hidden'}
+>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="description" content={description} />
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
+    <link rel="canonical" href={canonicalUrl} />
+    <link rel="alternate" hreflang="en" href={alternateUrls.en} />
+    <link rel="alternate" hreflang="es" href={alternateUrls.es} />
+    <link rel="alternate" hreflang="x-default" href={alternateUrls.en} />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>{title}</title>
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="isoPulse" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={ogImageUrl} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+
+    {
+      jsonLdList.map((schema) => (
+        <script
+          is:inline
+          type="application/ld+json"
+          set:html={JSON.stringify(schema).replace(/</g, '\\u003c')}
+        />
+      ))
+    }
+    <script is:inline>
+      (function () {
+        try {
+          var pref = localStorage.getItem('isopulse-theme') || 'system';
+          var resolved =
+            pref === 'light' || pref === 'dark'
+              ? pref
+              : window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark';
+          document.documentElement.dataset.theme = resolved;
+          document.documentElement.style.colorScheme = resolved;
+          if (
+            sessionStorage.getItem('isopulse-layer-nav') === '1' &&
+            !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ) {
+            document.documentElement.dataset.navReveal = 'hold';
+          }
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+  </head>
+  <body
+    class={allowScroll
+      ? 'min-h-dvh w-full overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)]'
+      : 'w-screen h-dvh overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]'}
+  >
+    <slot />
+
+    <div id="iso-curtain" class="iso-curtain" aria-hidden="true">
+      <div class="iso-curtain-layer iso-curtain-layer--1">
+        <svg class="iso-curtain-ridge" viewBox="0 0 1000 60" preserveAspectRatio="none">
+          <polyline
+            points="0,57 500,2 1000,57"
+            fill="none"
+            stroke="var(--brand-primary)"
+            stroke-opacity="0.45"
+            stroke-width="2"
+            vector-effect="non-scaling-stroke"
+          />
+        </svg>
+      </div>
+      <div class="iso-curtain-layer iso-curtain-layer--2">
+        <svg class="iso-curtain-ridge" viewBox="0 0 1000 60" preserveAspectRatio="none">
+          <polyline
+            points="0,57 500,2 1000,57"
+            fill="none"
+            stroke="var(--brand-primary)"
+            stroke-opacity="0.72"
+            stroke-width="2"
+            vector-effect="non-scaling-stroke"
+          />
+        </svg>
+      </div>
+      <div class="iso-curtain-layer iso-curtain-layer--3">
+        <svg class="iso-curtain-ridge" viewBox="0 0 1000 60" preserveAspectRatio="none">
+          <polyline
+            points="0,57 500,2 1000,57"
+            fill="none"
+            stroke="var(--brand-primary)"
+            stroke-width="2.5"
+            vector-effect="non-scaling-stroke"
+          />
+        </svg>
+        <div class="iso-curtain-axis"></div>
+        <div class="iso-curtain-badge">
+          <span class="iso-curtain-dot"></span>
+          <span id="iso-curtain-label">ISOPULSE</span>
+        </div>
+      </div>
+    </div>
+
+    <script is:inline>
+      (function () {
+        var KEY = 'isopulse-layer-nav';
+        var LABEL_KEY = 'isopulse-layer-label';
+        var curtain = document.getElementById('iso-curtain');
+        var labelEl = document.getElementById('iso-curtain-label');
+        var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        function labelForPath(pathname) {
+          var stripped = pathname.replace(/^\/(en|es)(?=\/|$)/, '') || '/';
+          if (stripped.startsWith('/viewer')) return 'ISOPULSE // VIEWER';
+          if (stripped.startsWith('/docs')) return 'ISOPULSE // DOCS';
+          if (stripped.startsWith('/cms')) return 'ISOPULSE // EDITOR';
+          if (stripped.startsWith('/workspace')) return 'ISOPULSE // WORKSPACE';
+          if (stripped.startsWith('/guide')) return 'ISOPULSE // GUIDE';
+          if (stripped.startsWith('/landing')) return 'ISOPULSE // OVERVIEW';
+          return 'ISOPULSE // HOME';
+        }
+
+        function clearReveal() {
+          delete document.documentElement.dataset.navReveal;
+          if (curtain) curtain.classList.remove('is-covering');
+        }
+
+        if (document.documentElement.dataset.navReveal === 'hold') {
+          try {
+            var savedLabel = sessionStorage.getItem(LABEL_KEY);
+            if (labelEl) labelEl.textContent = savedLabel || labelForPath(window.location.pathname);
+            sessionStorage.removeItem(KEY);
+            sessionStorage.removeItem(LABEL_KEY);
+          } catch (e) {}
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              document.documentElement.dataset.navReveal = 'go';
+              setTimeout(clearReveal, 520);
+            });
+          });
+        }
+
+        window.addEventListener('pageshow', function (event) {
+          if (event.persisted) clearReveal();
+        });
+
+        if (reduced || !curtain) return;
+
+        var navigating = false;
+        document.addEventListener('click', function (event) {
+          if (
+            navigating ||
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          ) {
+            return;
+          }
+          var target = event.target;
+          if (!(target instanceof Element)) return;
+          var anchor = target.closest('a[href]');
+          if (!anchor) return;
+          if (anchor.hasAttribute('download') || anchor.getAttribute('target') === '_blank') return;
+
+          var rawHref = anchor.getAttribute('href');
+          if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('mailto:')) return;
+
+          var url;
+          try {
+            url = new URL(anchor.href, window.location.href);
+          } catch (e) {
+            return;
+          }
+          if (url.origin !== window.location.origin) return;
+          if (url.pathname === window.location.pathname && url.search === window.location.search) {
+            return;
+          }
+
+          event.preventDefault();
+          navigating = true;
+          clearReveal();
+          var nextLabel = labelForPath(url.pathname);
+          if (labelEl) labelEl.textContent = nextLabel;
+          void curtain.offsetHeight;
+          curtain.classList.add('is-covering');
+          try {
+            sessionStorage.setItem(KEY, '1');
+            sessionStorage.setItem(LABEL_KEY, nextLabel);
+          } catch (e) {}
+          setTimeout(function () {
+            window.location.assign(url.href);
+          }, 410);
+        });
+      })();
+    </script>
+  </body>
+</html>

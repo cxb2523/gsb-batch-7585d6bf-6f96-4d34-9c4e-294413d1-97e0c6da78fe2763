@@ -1,0 +1,49 @@
+services:
+  isopulse:
+    image: ghcr.io/${GITHUB_USER:-cuti27}/isopulse:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - '${ISOPULSE_PORT:-4321}:4321'
+    volumes:
+      - isopulse-data:/app/data
+    environment:
+      - HOST=0.0.0.0
+      - PORT=4321
+      - NODE_ENV=production
+      # SQLite database (WAL mode) inside the persistent volume
+      - ISOPULSE_DB_FILE=${ISOPULSE_DB_FILE:-/app/data/isopulse.db}
+      # Isolated public demo database (synthetic showcase data for anonymous visitors)
+      - ISOPULSE_PUBLIC_DEMO_DB_FILE=${ISOPULSE_PUBLIC_DEMO_DB_FILE:-/app/data/isopulse-demo.db}
+      # Optional legacy JSON seed, imported once on first boot if present
+      - ISOPULSE_DATA_FILE=${ISOPULSE_DATA_FILE:-/app/data/cms-state.json}
+      # Public product landing page on / (off by default; /workspace always serves the launcher)
+      - ISOPULSE_PUBLIC_LANDING=${ISOPULSE_PUBLIC_LANDING:-false}
+      - ISOPULSE_SITE_URL=${ISOPULSE_SITE_URL:-https://isopulse.cutillaslab.xyz}
+      # Lightweight RBAC (off by default, public read on)
+      - ISOPULSE_AUTH_ENABLED=${ISOPULSE_AUTH_ENABLED:-false}
+      - ISOPULSE_PUBLIC_READ=${ISOPULSE_PUBLIC_READ:-true}
+      # Bootstrap admin created on first boot when auth is enabled
+      - ISOPULSE_ADMIN_USER=${ISOPULSE_ADMIN_USER:-admin}
+      - ISOPULSE_ADMIN_PASSWORD=${ISOPULSE_ADMIN_PASSWORD:-}
+      # Telemetry sources: optional 32+ char AES-256-GCM key for tokens stored
+      # via /cms -> SOURCES (leave empty to use ${ENV_VAR} references instead)
+      - ISOPULSE_SECRET_KEY=${ISOPULSE_SECRET_KEY:-}
+      # Allow active probes to reach private LAN/VPN addresses while still
+      # blocking cloud metadata endpoints such as 169.254.169.254
+      - ISOPULSE_ALLOW_PRIVATE_PROBES=${ISOPULSE_ALLOW_PRIVATE_PROBES:-true}
+      # Optional comma-separated hostname/IP prefix allowlist (SSRF hardening)
+      - ISOPULSE_PROBE_ALLOWLIST=${ISOPULSE_PROBE_ALLOWLIST:-}
+      # Opt-in MCP server for AI agents (disabled by default)
+      - ISOPULSE_MCP_ENABLED=${ISOPULSE_MCP_ENABLED:-false}
+      # Optional static ADMIN-scope Bearer token for headless MCP clients
+      - ISOPULSE_MCP_TOKEN=${ISOPULSE_MCP_TOKEN:-}
+
+networks:
+  default:
+    name: ${ISOPULSE_NETWORK:-isopulse_default}
+
+volumes:
+  isopulse-data:

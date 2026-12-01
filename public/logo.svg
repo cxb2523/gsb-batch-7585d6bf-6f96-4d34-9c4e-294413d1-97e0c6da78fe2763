@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <!-- Bottom isometric layer (Core) -->
+  <polygon
+    points="32,37 54,47 32,57 10,47"
+    fill="#121315"
+    stroke="#38BDF8"
+    stroke-opacity="0.45"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+  <!-- Middle isometric layer (DMZ) -->
+  <polygon
+    points="32,23 54,33 32,43 10,33"
+    fill="#121315"
+    stroke="#38BDF8"
+    stroke-opacity="0.72"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+  <!-- Top isometric layer (Edge) -->
+  <polygon
+    points="32,9 54,19 32,29 10,19"
+    fill="#121315"
+    stroke="#38BDF8"
+    stroke-width="2.2"
+    stroke-linejoin="round"
+  />
+  <!-- Vertical telemetry signal axis -->
+  <line
+    x1="32"
+    y1="19"
+    x2="32"
+    y2="47"
+    stroke="#ECEEEF"
+    stroke-width="1.8"
+    stroke-dasharray="3 2.5"
+  />
+  <!-- Layer signal nodes -->
+  <circle cx="32" cy="19" r="3" fill="#38BDF8" />
+  <circle cx="32" cy="33" r="2.4" fill="#ECEEEF" />
+  <circle cx="32" cy="47" r="2.6" fill="#34D399" />
+</svg>
