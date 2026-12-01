@@ -1,0 +1,323 @@
+import type { Lang } from '.';
+
+/**
+ * Site strings. The static index.html is in English (that’s what search engines and link
+ * previews see); main.ts swaps the texts to the visitor’s language.
+ * about1..about5 are the paragraphs of the “Why this exists” section.
+ */
+export const UI_STRINGS = {
+  en: {
+    metaTitle: 'please just text me — reply to voice messages with a typing video',
+    metaDescription:
+      'Got another voice message? Reply just as inconveniently: type your answer and get a video of hands slowly typing it on a phone. Free, nothing to install.',
+    heroTitle: 'Another voice message?',
+    heroLead: 'Reply just as inconveniently: a video of you typing the answer. Let them sit through it.',
+    whyLink: 'Why?',
+    textLabel: 'Your reply',
+    textPlaceholder: 'Type what you wanted to say…',
+    modeLabel: 'Typing style',
+    modeNormal: 'Normal',
+    modeGrandpa: 'Grandpa, one finger',
+    modeTypos: 'With typos',
+    modeManicure: 'With a manicure 💅',
+    modeBreaks: 'With coffee & smoke breaks ☕',
+    modeDrafts: 'With second thoughts 🙃',
+    tabWrite: 'Your text',
+    tabPresets: 'Ready-made',
+    presetsLead: 'Tap a scenario and the video is ready. Previews are sped up.',
+    presetGroupErase: 'Types and erases',
+    presetGroupSlow: 'Takes their time',
+    presetStages: 'Stages of grief',
+    presetStagesHint: 'Anger, bargaining… then “ok”',
+    presetLastWord: 'Down to the last word',
+    presetLastWordHint: 'Meet? Call? …settles on “text”',
+    presetHesitate: 'Deep in thought',
+    presetHesitateHint: 'Hovers over the keys… then 👍',
+    presetNever: 'Never sent',
+    presetNeverHint: 'Types, erases… and nothing',
+    presetGrandpa: 'Grandpa, one finger',
+    presetGrandpaHint: 'Hunts for every key… “Ok, got it”',
+    presetBreaks: 'On a break',
+    presetBreaksHint: 'Steps out for coffee and a smoke mid-sentence',
+    presetManicure: 'Fresh manicure',
+    presetManicureHint: 'Nails keep missing: “my nails are drying”',
+    previewSample: 'On my way, be there in 10',
+    styleNote: 'Preview, sped up',
+    draftsPlaceholder: 'First it types and erases a couple of angry drafts, then sends this. Leave empty for a curt “ok”.',
+    draftsTooLong:
+      'After all those drafts, only a short reply fits: up to {n} characters. Shorten the text or pick another style.',
+    grandpaTooLong:
+      'Grandpa is getting on a bit — he can’t poke out more than {n} characters with one finger. Shorten the text or pick another style.',
+    breaksTooLong:
+      'With all these coffee and smoke breaks, more than {n} characters won’t fit into a minute. Shorten the text or pick another style.',
+    render: 'Make the video',
+    renderingTitle: 'Typing your reply…',
+    rendering: 'Keep this tab open, it only takes a moment.',
+    videoReady: 'Your video is ready',
+    shareHint: 'Pick WhatsApp, Telegram or any messenger',
+    download: 'Download',
+    downloadHint: 'Then send the file in any messenger',
+    makeAnother: 'Make another',
+    cancel: 'Cancel',
+    close: 'Close',
+    share: 'Send',
+    failed: 'Could not make the video 😢',
+    noVideoAndroid: 'This browser can’t make videos yet (no WebCodecs support). Open the page in Chrome.',
+    noVideoIos: 'This browser can’t make videos. Update iOS or open the page in Safari.',
+    noVideoDesktop: 'This browser can’t make videos. Open the page in Chrome, Edge or Safari.',
+    aboutTitle: 'Why this exists',
+    about1:
+      'Voice messages are convenient for the person recording them. Not for the one receiving them: you can’t skim them, can’t read them in a meeting, on the subway without headphones or at 3 a.m. next to someone sleeping. So you listen to two minutes of “so, um, listen…” to get one sentence.',
+    about2:
+      'People have wanted to answer in kind for a long time — some film themselves writing a reply with a pen on paper, others typing it in Word. We made it one tap: write your reply and get a video of hands unhurriedly typing it on a phone. To read it, they’ll have to watch. Exactly like you had to listen.',
+    about3: 'It’s a joke, not a war. Send it, laugh together — and maybe the next message will arrive as text.',
+    about5:
+      'To be clear: voice messages are great when there’s no better way. If you’re driving, find typing or reading the screen hard, or your hands are just busy — record away. The joke is about the habit of sending a two-minute voice note where one line would do, and it’s meant for people who’ll laugh along with you.',
+    about4: 'The video is made right on your phone. Your text is never uploaded or stored anywhere. We only count anonymous visits and button taps — no cookies.',
+    contactLead:
+      'Ideas or found a bug?',
+    inappHint:
+      'Sending may not work in this app’s built-in browser. Open the page in Safari or Chrome: tap ⋯ → Open in browser.',
+    openInChrome:
+      'Open in Chrome',
+    footer: 'Made on your device · nothing is uploaded',
+  },
+  ru: {
+    metaTitle: 'please just text me — ответь на голосовое видео, где ты печатаешь',
+    metaDescription:
+      'Опять прислали голосовое? Ответь так же неудобно: напиши текст и получи видео, где руки неспешно печатают его на телефоне. Бесплатно, ничего не нужно устанавливать.',
+    heroTitle: 'Опять голосовое?',
+    heroLead: 'Ответь так же неудобно: видео, где ты печатаешь ответ. Пусть посмотрит до конца.',
+    whyLink: 'Зачем?',
+    textLabel: 'Текст ответа',
+    textPlaceholder: 'Напиши, что хотел сказать…',
+    modeLabel: 'Как печатать',
+    modeNormal: 'Обычно',
+    modeGrandpa: 'Дед одним пальцем',
+    modeTypos: 'С опечатками',
+    modeManicure: 'С маникюром 💅',
+    modeBreaks: 'С перекурами ☕',
+    modeDrafts: 'Со стадиями принятия 🙃',
+    tabWrite: 'Свой текст',
+    tabPresets: 'Готовые ответы',
+    presetsLead: 'Нажми на сценарий — и видео готово. Превью ускорены.',
+    presetGroupErase: 'Пишет и стирает',
+    presetGroupSlow: 'Никуда не торопится',
+    presetStages: 'Стадии принятия',
+    presetStagesHint: 'Гнев, торг… и «ок»',
+    presetLastWord: 'Торг до последнего',
+    presetLastWordHint: 'Встретимся? Созвонимся? …«спишемся»',
+    presetHesitate: 'Долго думал',
+    presetHesitateHint: 'Водит пальцем по клавишам… и 👍',
+    presetNever: 'Так и не отправил',
+    presetNeverHint: 'Пишет, стирает… и ничего',
+    presetGrandpa: 'Дед одним пальцем',
+    presetGrandpaHint: 'Ищет каждую букву… «Ок, понял»',
+    presetBreaks: 'На перекуре',
+    presetBreaksHint: 'Уходит на кофе и перекур посреди фразы',
+    presetManicure: 'Свежий маникюр',
+    presetManicureHint: 'Ногти мимо клавиш: «только лак высохнет»',
+    previewSample: 'Уже еду, буду минут через 10',
+    styleNote: 'Превью ускорено',
+    draftsPlaceholder: 'Сначала напишет и сотрёт пару гневных черновиков, потом отправит это. Оставь пустым — отправит сухое «ок».',
+    draftsTooLong:
+      'После всех черновиков влезает только короткий ответ: до {n} символов. Сократи текст или выбери другой режим.',
+    grandpaTooLong:
+      'Дедушка старенький — больше {n} символов одним пальцем не осилит. Сократи текст или выбери другой режим.',
+    breaksTooLong:
+      'С такими перекурами больше {n} символов в минуту не влезет. Сократи текст или выбери другой режим.',
+    render: 'Сделать видео',
+    renderingTitle: 'Печатаем ответ…',
+    rendering: 'Не сворачивай вкладку — это недолго.',
+    videoReady: 'Видео готово',
+    shareHint: 'Выбери WhatsApp, Telegram или любой мессенджер',
+    download: 'Скачать',
+    downloadHint: 'Потом отправь файл в любом мессенджере',
+    makeAnother: 'Сделать ещё',
+    cancel: 'Отмена',
+    close: 'Закрыть',
+    share: 'Отправить',
+    failed: 'Не получилось сделать видео 😢',
+    noVideoAndroid: 'Этот браузер пока не умеет делать видео (нет поддержки WebCodecs). Открой страницу в Chrome.',
+    noVideoIos: 'Этот браузер не умеет делать видео. Обнови iOS или открой страницу в Safari.',
+    noVideoDesktop: 'Этот браузер не умеет делать видео. Открой страницу в Chrome, Edge или Safari.',
+    aboutTitle: 'Зачем это всё',
+    about1:
+      'Голосовые удобны тому, кто их записывает. Тому, кто получает, — нет: их не пробежать глазами, не прочитать на совещании, в метро без наушников или в три часа ночи рядом со спящими. Приходится слушать две минуты «ну короче, слушай…» ради одной фразы.',
+    about2:
+      'Ответить тем же людям хотелось давно — кто-то снимает на видео, как пишет ответ ручкой на бумаге, кто-то — как набирает его в Ворде. Мы сделали это в одно нажатие: пишешь ответ — получаешь видео, где руки неспешно набирают его на телефоне. Чтобы прочитать, придётся смотреть. Ровно как тебе пришлось слушать.',
+    about3: 'Это шутка, а не война. Отправь, посмейтесь вместе — и, может быть, следующее сообщение придёт текстом.',
+    about5:
+      'Важно: голосовые — отличная штука, когда по-другому никак. Если ты за рулём, тебе трудно печатать или видеть экран, или просто заняты руки — записывай и не сомневайся. Шутка не про это, а про привычку присылать двухминутное голосовое там, где хватило бы одной строчки. И она для тех, кто посмеётся вместе с тобой.',
+    about4: 'Видео создаётся прямо на твоём телефоне. Текст никуда не отправляется и нигде не хранится. Мы считаем только анонимные заходы и нажатия кнопок — без cookies.',
+    contactLead:
+      'Есть идеи или нашли баг?',
+    inappHint:
+      'Во встроенном браузере приложения отправка может не сработать. Открой страницу в Safari или Chrome: нажми ⋯ → «Открыть в браузере».',
+    openInChrome:
+      'Открыть в Chrome',
+    footer: 'Делается на твоём устройстве · ничего не загружается',
+  },
+  es: {
+    metaTitle: 'please just text me — responde a los audios con un video tuyo escribiendo',
+    metaDescription:
+      '¿Otro audio? Devuélvele la incomodidad: escribe tu respuesta y recibe un video de unas manos tecleándola con calma en el teléfono. Gratis, sin instalar nada.',
+    heroTitle: '¿Otro audio?',
+    heroLead: 'Devuélvele la misma incomodidad: un video tuyo escribiendo la respuesta. Que lo vea enterito.',
+    whyLink: '¿Por qué?',
+    textLabel: 'Tu respuesta',
+    textPlaceholder: 'Escribe lo que querías decir…',
+    modeLabel: 'Cómo escribir',
+    modeNormal: 'Normal',
+    modeGrandpa: 'Abuelo con un dedo',
+    modeTypos: 'Con errores',
+    modeManicure: 'Con manicura 💅',
+    modeBreaks: 'Con pausas para café y cigarro ☕',
+    modeDrafts: 'Pensándolo mejor 🙃',
+    tabWrite: 'Tu texto',
+    tabPresets: 'Respuestas listas',
+    presetsLead: 'Toca un escenario y el video está listo. Las vistas previas van aceleradas.',
+    presetGroupErase: 'Escribe y borra',
+    presetGroupSlow: 'Sin ninguna prisa',
+    presetStages: 'Las etapas del duelo',
+    presetStagesHint: 'Ira, negociación… y «vale»',
+    presetLastWord: 'Hasta la última palabra',
+    presetLastWordHint: '¿Quedamos? ¿Hablamos? …«nos escribimos»',
+    presetHesitate: 'Muy pensativo',
+    presetHesitateHint: 'Pasea el dedo por las teclas… y 👍',
+    presetNever: 'Nunca enviado',
+    presetNeverHint: 'Escribe, borra… y nada',
+    presetGrandpa: 'Abuelo con un dedo',
+    presetGrandpaHint: 'Busca cada tecla… «Vale, entendido»',
+    presetBreaks: 'En la pausa',
+    presetBreaksHint: 'Se va por un café y un cigarro a media frase',
+    presetManicure: 'Manicura recién hecha',
+    presetManicureHint: 'Las uñas fallan teclas: «se me seca el esmalte»',
+    previewSample: 'Ya voy, llego en 10 minutos',
+    styleNote: 'Vista previa acelerada',
+    draftsPlaceholder: 'Primero escribe y borra un par de borradores furiosos, luego envía esto. Déjalo vacío para un seco «vale».',
+    draftsTooLong:
+      'Después de tantos borradores solo cabe una respuesta corta: hasta {n} caracteres. Acorta el texto o elige otro estilo.',
+    grandpaTooLong:
+      'El abuelo ya no está para estos trotes: con un dedo no pasa de {n} caracteres. Acorta el texto o elige otro estilo.',
+    breaksTooLong:
+      'Con tantas pausas para café y cigarro, más de {n} caracteres no caben en un minuto. Acorta el texto o elige otro estilo.',
+    render: 'Crear video',
+    renderingTitle: 'Escribiendo tu respuesta…',
+    rendering: 'No cierres esta pestaña, es solo un momento.',
+    videoReady: 'Tu video está listo',
+    shareHint: 'Elige WhatsApp, Telegram o cualquier app de mensajes',
+    download: 'Descargar',
+    downloadHint: 'Luego envía el archivo por cualquier app de mensajes',
+    makeAnother: 'Crear otro',
+    cancel: 'Cancelar',
+    close: 'Cerrar',
+    share: 'Enviar',
+    failed: 'No se pudo crear el video 😢',
+    noVideoAndroid: 'Este navegador todavía no puede crear videos (no admite WebCodecs). Abre la página en Chrome.',
+    noVideoIos: 'Este navegador no puede crear videos. Actualiza iOS o abre la página en Safari.',
+    noVideoDesktop: 'Este navegador no puede crear videos. Abre la página en Chrome, Edge o Safari.',
+    aboutTitle: 'Por qué existe esto',
+    about1:
+      'Los audios son cómodos para quien los graba. No para quien los recibe: no se pueden leer por encima, ni en una reunión, ni en el metro sin audífonos, ni a las tres de la mañana al lado de alguien dormido. Así que escuchas dos minutos de “bueno, o sea, mira…” para sacar una frase.',
+    about2:
+      'Hace tiempo que la gente quiere pagar con la misma moneda: hay quien se graba escribiendo la respuesta a mano en un papel, o tecleándola en Word. Ahora basta con un toque: escribes tu respuesta y recibes un video de unas manos tecleándola sin prisa en el teléfono. Para leerla, tendrá que verlo. Igual que tú tuviste que escuchar.',
+    about3: 'Es una broma, no una guerra. Envíalo, ríanse juntos y, quizá, el próximo mensaje llegue por escrito.',
+    about5:
+      'Que quede claro: los audios son geniales cuando no hay otra forma. Si estás al volante, te cuesta escribir o ver la pantalla, o simplemente tienes las manos ocupadas, grábalos sin dudar. La broma es sobre la costumbre de mandar un audio de dos minutos donde bastaría una línea, y es para quienes se rían contigo.',
+    about4: 'El video se crea en tu propio teléfono. Tu texto no se sube ni se guarda en ningún lado. Solo contamos visitas y toques anónimos, sin cookies.',
+    contactLead:
+      '¿Ideas o encontraste un error?',
+    inappHint:
+      'Es posible que el envío no funcione en el navegador de esta app. Abre la página en Safari o Chrome: toca ⋯ → Abrir en el navegador.',
+    openInChrome:
+      'Abrir en Chrome',
+    footer: 'Hecho en tu dispositivo · no se sube nada',
+  },
+  fr: {
+    metaTitle:
+      'please just text me — réponds aux vocaux par une vidéo où tu tapes',
+    metaDescription:
+      'Encore un vocal\u202F? Rends-lui la pareille\u00A0: écris ta réponse et reçois une vidéo de mains qui la tapent tranquillement sur un téléphone. Gratuit, rien à installer.',
+    heroTitle: 'Encore un vocal\u202F?',
+    heroLead:
+      'Rends-lui la monnaie de sa pièce\u00A0: une vidéo de toi en train de taper ta réponse. À regarder jusqu’au bout.',
+    whyLink: 'Pourquoi\u202F?',
+    textLabel: 'Ta réponse',
+    textPlaceholder: 'Écris ce que tu voulais dire…',
+    modeLabel: 'Style de frappe',
+    modeNormal: 'Normal',
+    modeGrandpa:
+      'Papy, avec un doigt',
+    modeTypos:
+      'Avec des fautes de frappe',
+    modeManicure: 'Avec une manucure 💅',
+    modeBreaks: 'Avec pauses café-clope ☕',
+    modeDrafts: 'Après réflexion 🙃',
+    tabWrite: 'Ton texte',
+    tabPresets: 'Réponses prêtes',
+    presetsLead: 'Touche un scénario et la vidéo est prête. Les aperçus sont accélérés.',
+    presetGroupErase: 'Tape et efface',
+    presetGroupSlow: 'Prend son temps',
+    presetStages: 'Les étapes du deuil',
+    presetStagesHint: 'Colère, marchandage… puis «\u202Fok\u202F»',
+    presetLastWord: 'Jusqu’au dernier mot',
+    presetLastWordHint: 'On se voit\u202F? On s’appelle\u202F? …«\u202Fon s’écrit\u202F»',
+    presetHesitate: 'Mûre réflexion',
+    presetHesitateHint: 'Le doigt hésite sur les touches… puis 👍',
+    presetNever: 'Jamais envoyé',
+    presetNeverHint: 'Tape, efface… et rien',
+    presetGrandpa: 'Papy, avec un doigt',
+    presetGrandpaHint: 'Cherche chaque touche… «\u202FOk, j’ai compris\u202F»',
+    presetBreaks: 'En pause',
+    presetBreaksHint: 'Part prendre un café et une clope en pleine phrase',
+    presetManicure: 'Manucure toute fraîche',
+    presetManicureHint: 'Les ongles ratent les touches\u00A0: «\u202Fmon vernis sèche\u202F»',
+    previewSample: 'J’arrive, je suis là dans 10 minutes',
+    styleNote: 'Aperçu accéléré',
+    draftsPlaceholder: 'D’abord il tape et efface quelques brouillons rageurs, puis il envoie ça. Laisse vide pour un «\u202Fok\u202F» sec.',
+    draftsTooLong:
+      'Après tous ces brouillons, seule une réponse courte tient\u00A0: jusqu’à {n}\u00A0caractères. Raccourcis le texte ou choisis un autre style.',
+    grandpaTooLong:
+      'Papy n’est plus tout jeune\u00A0: avec un doigt, il ne peut pas taper plus de {n}\u00A0caractères. Raccourcis le texte ou choisis un autre style.',
+    breaksTooLong:
+      'Avec toutes ces pauses café-clope, plus de {n}\u00A0caractères ne tiennent pas en une minute. Raccourcis le texte ou choisis un autre style.',
+    render: 'Créer la vidéo',
+    renderingTitle: 'On tape ta réponse…',
+    rendering: 'Garde cet onglet ouvert, ça ne prend qu’un instant.',
+    videoReady: 'Ta vidéo est prête',
+    shareHint: 'Choisis WhatsApp, Telegram ou n’importe quelle messagerie',
+    download: 'Télécharger',
+    downloadHint:
+      'Puis envoie le fichier sur n’importe quelle messagerie',
+    makeAnother: 'En faire une autre',
+    cancel: 'Annuler',
+    close: 'Fermer',
+    share: 'Envoyer',
+    failed: 'Impossible de créer la vidéo 😢',
+    noVideoAndroid:
+      'Ce navigateur ne sait pas encore créer de vidéos (pas de prise en charge de WebCodecs). Ouvre la page dans Chrome.',
+    noVideoIos: 'Ce navigateur ne sait pas créer de vidéos. Mets à jour iOS ou ouvre la page dans Safari.',
+    noVideoDesktop: 'Ce navigateur ne sait pas créer de vidéos. Ouvre la page dans Chrome, Edge ou Safari.',
+    aboutTitle: 'Pourquoi ce site',
+    about1:
+      'Les vocaux, c’est pratique pour qui les enregistre. Pas pour qui les reçoit\u00A0: impossible de les parcourir en diagonale ou de les écouter en réunion, dans le métro sans écouteurs ou à 3\u00A0h du matin à côté de quelqu’un qui dort. Alors on écoute deux minutes de «\u202Fbon, euh, écoute…\u202F» pour une seule phrase.',
+    about2:
+      'Ça fait longtemps qu’on a envie de leur rendre la pareille\u00A0: certains se filment en train d’écrire la réponse au stylo sur une feuille, d’autres en train de la taper dans Word. Ici, ça se fait en un clic\u00A0: tu écris ta réponse et tu reçois une vidéo de mains qui la tapent sans se presser sur un téléphone. Pour la lire, il faudra regarder la vidéo. Exactement comme toi, tu as dû écouter.',
+    about3:
+      'C’est une blague, pas une guerre. Envoie la vidéo, histoire d’en rire ensemble — et qui sait, le prochain message arrivera peut-être par écrit.',
+    about5:
+      'Petite précision\u00A0: les vocaux, c’est super quand on ne peut pas faire autrement. Si tu conduis, si tu as du mal à taper ou à lire l’écran, ou si tu as tout simplement les mains prises, envoie des vocaux sans complexe. La blague porte sur l’habitude d’envoyer un vocal de deux minutes là où une ligne aurait suffi, et elle s’adresse à ceux qui en riront avec toi.',
+    about4: 'La vidéo est créée directement sur ton téléphone. Ton texte n’est ni envoyé ni stocké nulle part. On compte seulement les visites et les clics anonymes, sans cookies.',
+    contactLead:
+      'Des idées ou un bug\u202F?',
+    inappHint:
+      'L’envoi risque de ne pas marcher dans le navigateur intégré de cette appli. Ouvre la page dans Safari ou Chrome\u00A0: touche ⋯ → Ouvrir dans le navigateur.',
+    openInChrome:
+      'Ouvrir dans Chrome',
+    footer:
+      'Tout se passe sur ton appareil · rien n’est envoyé',
+  },
+} satisfies Record<Lang, Record<string, string>>;
+
+export type UiKey = keyof (typeof UI_STRINGS)['en'];
