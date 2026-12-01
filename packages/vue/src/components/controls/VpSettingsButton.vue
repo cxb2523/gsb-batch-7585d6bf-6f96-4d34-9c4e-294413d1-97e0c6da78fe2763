@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Quality } from '@vue-player/core'
-import IcoSettings from '../icons/IcoSettings.vue'
-import IcoSpeed from '../icons/IcoSpeed.vue'
-import IcoChevronRight from '../icons/IcoChevronRight.vue'
-import IcoChevronLeft from '../icons/IcoChevronLeft.vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import IcoCheck from '../icons/IcoCheck.vue'
-import IcoTuning from '../icons/IcoTuning.vue'
+import IcoChevronLeft from '../icons/IcoChevronLeft.vue'
+import IcoChevronRight from '../icons/IcoChevronRight.vue'
 import IcoMinus from '../icons/IcoMinus.vue'
 import IcoPlus from '../icons/IcoPlus.vue'
+import IcoSettings from '../icons/IcoSettings.vue'
+import IcoSpeed from '../icons/IcoSpeed.vue'
+import IcoTuning from '../icons/IcoTuning.vue'
 
 const props = defineProps<{
   playbackRate: number
@@ -16,6 +16,8 @@ const props = defineProps<{
   availableQualities: ReadonlyArray<Quality>
   currentQuality: number | 'auto'
   isFullscreen?: boolean
+  /** Quality menu is only meaningful for hls.js sources */
+  isHls?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -46,6 +48,15 @@ function updateMenuPosition() {
 watch(isOpen, (open) => {
   if (open) updateMenuPosition()
 })
+
+// Switching to a non-HLS source removes the quality entry — leave the
+// quality panel instead of showing a dead panel for the mp4 source.
+watch(
+  () => props.isHls,
+  (hls) => {
+    if (!hls && activePanel.value === 'quality') activePanel.value = 'main'
+  },
+)
 
 // Visual-only rate for smooth slider animation on badge click
 const visualRate = ref(props.playbackRate)
@@ -85,9 +96,9 @@ async function goToPanel(panel: 'main' | 'speed' | 'quality') {
 
   body.style.height = 'auto'
   const toH = body.offsetHeight
-  body.style.height = fromH + 'px'
+  body.style.height = `${fromH}px`
   void body.offsetHeight
-  body.style.height = toH + 'px'
+  body.style.height = `${toH}px`
 
   const onEnd = (e: TransitionEvent) => {
     if (e.propertyName !== 'height' || e.target !== body) return
@@ -119,7 +130,7 @@ function animateTo(target: number) {
 
   function step(now: number) {
     const t = Math.min((now - start) / duration, 1)
-    const ease = 1 - Math.pow(1 - t, 3)
+    const ease = 1 - (1 - t) ** 3
     visualRate.value = from + (target - from) * ease
     if (t < 1) {
       rafId = requestAnimationFrame(step)
@@ -169,119 +180,123 @@ onBeforeUnmount(() => {
     </button>
 
     <Teleport to="body" :disabled="props.isFullscreen">
-    <Transition name="vp-popup">
-      <div
-        v-if="isOpen"
-        class="vp-menu vp-settings-menu"
-        :style="props.isFullscreen ? undefined : { position: 'fixed', bottom: menuStyle.bottom, right: menuStyle.right }"
-        @click.stop
-      >
-        <div ref="bodyRef" class="vp-settings-body">
-          <Transition :name="`vp-slide-${slideDir}`">
-            <!-- Main panel -->
-            <div v-if="activePanel === 'main'" key="main" class="vp-settings-panel">
-              <button
-                v-if="availableQualities.length > 0"
-                class="vp-settings-row"
-                @click="goToPanel('quality')"
-              >
-                <IcoTuning class="vp-settings-row-icon" />
-                <span class="vp-settings-row-label">Quality</span>
-                <span class="vp-settings-row-value">{{ labelQuality(currentQuality) }}</span>
-                <IcoChevronRight class="vp-settings-row-arrow" />
-              </button>
-              <button class="vp-settings-row" @click="goToPanel('speed')">
-                <IcoSpeed class="vp-settings-row-icon" />
-                <span class="vp-settings-row-label">Playback speed</span>
-                <span class="vp-settings-row-value">{{ labelRate(playbackRate) }}</span>
-                <IcoChevronRight class="vp-settings-row-arrow" />
-              </button>
-            </div>
-
-            <!-- Quality panel -->
-            <div v-else-if="activePanel === 'quality'" key="quality" class="vp-settings-panel">
-              <button class="vp-settings-back" @click="goToPanel('main')">
-                <IcoChevronLeft class="vp-settings-back-icon" />
-                Quality
-              </button>
-              <button
-                class="vp-quality-option"
-                :class="{ 'vp-active': currentQuality === 'auto' }"
-                @click="selectQuality('auto')"
-              >
-                <IcoCheck v-if="currentQuality === 'auto'" class="vp-quality-check" />
-                <span v-else class="vp-quality-check" />
-                <span class="vp-quality-label">Auto</span>
-              </button>
-              <button
-                v-for="q in availableQualities"
-                :key="q.value"
-                class="vp-quality-option"
-                :class="{ 'vp-active': currentQuality === q.value }"
-                @click="selectQuality(q.value)"
-              >
-                <IcoCheck v-if="currentQuality === q.value" class="vp-quality-check" />
-                <span v-else class="vp-quality-check" />
-                <span class="vp-quality-label">{{ q.label }}</span>
-              </button>
-            </div>
-
-            <!-- Speed panel -->
-            <div v-else key="speed" class="vp-settings-panel">
-              <button class="vp-settings-back" @click="goToPanel('main')">
-                <IcoChevronLeft class="vp-settings-back-icon" />
-                Playback speed
-              </button>
-
-              <div class="vp-speed-current-value">{{ labelRate(playbackRate) }}</div>
-
-              <div class="vp-speed-track">
+      <Transition name="vp-popup">
+        <div
+          v-if="isOpen"
+          class="vp-menu vp-settings-menu"
+          :style="
+            props.isFullscreen
+              ? undefined
+              : { position: 'fixed', bottom: menuStyle.bottom, right: menuStyle.right }
+          "
+          @click.stop
+        >
+          <div ref="bodyRef" class="vp-settings-body">
+            <Transition :name="`vp-slide-${slideDir}`">
+              <!-- Main panel -->
+              <div v-if="activePanel === 'main'" key="main" class="vp-settings-panel">
                 <button
-                  class="vp-button vp-step-button"
-                  :disabled="playbackRate <= 0.25"
-                  @click="setSpeed(playbackRate - 0.25)"
+                  v-if="isHls && availableQualities.length > 0"
+                  class="vp-settings-row"
+                  @click="goToPanel('quality')"
                 >
-                  <IcoMinus />
+                  <IcoTuning class="vp-settings-row-icon" />
+                  <span class="vp-settings-row-label">Quality</span>
+                  <span class="vp-settings-row-value">{{ labelQuality(currentQuality) }}</span>
+                  <IcoChevronRight class="vp-settings-row-arrow" />
                 </button>
-                <div class="vp-cslider">
-                  <div class="vp-cslider-rail" />
-                  <div class="vp-cslider-fill" :style="{ width: sliderThumbPct() + '%' }" />
-                  <div class="vp-cslider-thumb" :style="{ left: sliderThumbPct() + '%' }" />
-                  <input
-                    class="vp-cslider-input"
-                    type="range"
-                    min="0.25"
-                    max="3"
-                    step="0.05"
-                    :value="visualRate"
-                    @input="onSliderInput"
-                  />
+                <button class="vp-settings-row" @click="goToPanel('speed')">
+                  <IcoSpeed class="vp-settings-row-icon" />
+                  <span class="vp-settings-row-label">Playback speed</span>
+                  <span class="vp-settings-row-value">{{ labelRate(playbackRate) }}</span>
+                  <IcoChevronRight class="vp-settings-row-arrow" />
+                </button>
+              </div>
+
+              <!-- Quality panel -->
+              <div v-else-if="activePanel === 'quality'" key="quality" class="vp-settings-panel">
+                <button class="vp-settings-back" @click="goToPanel('main')">
+                  <IcoChevronLeft class="vp-settings-back-icon" />
+                  Quality
+                </button>
+                <button
+                  class="vp-quality-option"
+                  :class="{ 'vp-active': currentQuality === 'auto' }"
+                  @click="selectQuality('auto')"
+                >
+                  <IcoCheck v-if="currentQuality === 'auto'" class="vp-quality-check" />
+                  <span v-else class="vp-quality-check" />
+                  <span class="vp-quality-label">Auto</span>
+                </button>
+                <button
+                  v-for="q in availableQualities"
+                  :key="q.value"
+                  class="vp-quality-option"
+                  :class="{ 'vp-active': currentQuality === q.value }"
+                  @click="selectQuality(q.value)"
+                >
+                  <IcoCheck v-if="currentQuality === q.value" class="vp-quality-check" />
+                  <span v-else class="vp-quality-check" />
+                  <span class="vp-quality-label">{{ q.label }}</span>
+                </button>
+              </div>
+
+              <!-- Speed panel -->
+              <div v-else key="speed" class="vp-settings-panel">
+                <button class="vp-settings-back" @click="goToPanel('main')">
+                  <IcoChevronLeft class="vp-settings-back-icon" />
+                  Playback speed
+                </button>
+
+                <div class="vp-speed-current-value">{{ labelRate(playbackRate) }}</div>
+
+                <div class="vp-speed-track">
+                  <button
+                    class="vp-button vp-step-button"
+                    :disabled="playbackRate <= 0.25"
+                    @click="setSpeed(playbackRate - 0.25)"
+                  >
+                    <IcoMinus />
+                  </button>
+                  <div class="vp-cslider">
+                    <div class="vp-cslider-rail" />
+                    <div class="vp-cslider-fill" :style="{ width: `${sliderThumbPct()}%` }" />
+                    <div class="vp-cslider-thumb" :style="{ left: `${sliderThumbPct()}%` }" />
+                    <input
+                      class="vp-cslider-input"
+                      type="range"
+                      min="0.25"
+                      max="3"
+                      step="0.05"
+                      :value="visualRate"
+                      @input="onSliderInput"
+                    />
+                  </div>
+                  <button
+                    class="vp-button vp-step-button"
+                    :disabled="playbackRate >= 3"
+                    @click="setSpeed(playbackRate + 0.25)"
+                  >
+                    <IcoPlus />
+                  </button>
                 </div>
-                <button
-                  class="vp-button vp-step-button"
-                  :disabled="playbackRate >= 3"
-                  @click="setSpeed(playbackRate + 0.25)"
-                >
-                  <IcoPlus />
-                </button>
-              </div>
 
-              <div class="vp-speed-badges">
-                <button
-                  v-for="rate in SPEED_BADGES"
-                  :key="rate"
-                  class="vp-speed-badge"
-                  :class="{ 'vp-active': playbackRate === rate }"
-                  @click="selectBadge(rate)"
-                >
-                  {{ labelRate(rate) }}
-                </button>
+                <div class="vp-speed-badges">
+                  <button
+                    v-for="rate in SPEED_BADGES"
+                    :key="rate"
+                    class="vp-speed-badge"
+                    :class="{ 'vp-active': playbackRate === rate }"
+                    @click="selectBadge(rate)"
+                  >
+                    {{ labelRate(rate) }}
+                  </button>
+                </div>
               </div>
-            </div>
-          </Transition>
+            </Transition>
+          </div>
         </div>
-      </div>
-    </Transition>
+      </Transition>
     </Teleport>
   </div>
 </template>

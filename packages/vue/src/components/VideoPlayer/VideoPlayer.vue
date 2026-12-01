@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Chapter, ThumbnailCue, Track, VideoSource } from '@vue-player/core'
 import { isPiPSupported, parseThumbnailVtt } from '@vue-player/core'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usePlayer } from '../../composables/usePlayer'
-import IcoPlay from '../icons/IcoPlay.vue'
-import IcoPause from '../icons/IcoPause.vue'
-import VpPlayButton from '../controls/VpPlayButton.vue'
-import VpTimeline from '../controls/VpTimeline.vue'
-import VpTimeDisplay from '../controls/VpTimeDisplay.vue'
-import VpVolumeControl from '../controls/VpVolumeControl.vue'
-import VpSubtitlesButton from '../controls/VpSubtitlesButton.vue'
-import VpPiPButton from '../controls/VpPiPButton.vue'
 import VpFullscreenButton from '../controls/VpFullscreenButton.vue'
+import VpPiPButton from '../controls/VpPiPButton.vue'
+import VpPlayButton from '../controls/VpPlayButton.vue'
 import VpSettingsButton from '../controls/VpSettingsButton.vue'
-import VpLoadingOverlay from '../overlays/VpLoadingOverlay.vue'
+import VpSubtitlesButton from '../controls/VpSubtitlesButton.vue'
+import VpTimeDisplay from '../controls/VpTimeDisplay.vue'
+import VpTimeline from '../controls/VpTimeline.vue'
+import VpVolumeControl from '../controls/VpVolumeControl.vue'
+import IcoPause from '../icons/IcoPause.vue'
+import IcoPlay from '../icons/IcoPlay.vue'
 import VpErrorOverlay from '../overlays/VpErrorOverlay.vue'
+import VpLoadingOverlay from '../overlays/VpLoadingOverlay.vue'
 
 interface Props {
   src?: string
@@ -60,7 +60,7 @@ const emit = defineEmits<{
 
 const playerEl = ref<HTMLElement | null>(null)
 const videoRef = ref<HTMLVideoElement | null>(null)
-const { state, controls, loadSource } = usePlayer(videoRef)
+const { state, controls, loadSource, reconcileTracks, refreshTrackModes } = usePlayer(videoRef)
 
 const pipSupported = ref(false)
 
@@ -99,14 +99,40 @@ onMounted(() => {
   if (props.autoplay && props.muted) scheduleHide()
 })
 
-// Apply the active (or default) track once canplay fires — at that point all browser
-// async track-mode resets from video.load() are guaranteed to have completed.
+// Track list changes (including the initial list) converge the subtitle
+// selection: keep the current track, fall back to default, or turn off.
+watch(
+  () => props.tracks,
+  (tracks) => {
+    reconcileTracks(tracks ?? [])
+  },
+  { immediate: true, deep: true },
+)
+
+// video.load() resets every TextTrack.mode to 'disabled' asynchronously;
+// once the new source can play, re-assert the converged selection so the
+// custom overlay never renders cues from the previous stream.
 watch(
   () => state.isLoading,
   (loading) => {
-    if (loading) return
-    const track = state.currentTrack ?? props.tracks?.find((t) => t.default) ?? null
-    if (track) controls.setTrack(track)
+    if (!loading) refreshTrackModes()
+  },
+)
+
+// A source switch must drop rendered cues immediately — even when the same
+// track label/language exists on the new stream, its cues belong to the old VTT.
+watch(
+  () => props.src,
+  () => {
+    currentCues.value = []
+  },
+)
+
+// Track selection changes (or fallback to off) clear stale cues as well.
+watch(
+  () => state.currentTrack,
+  () => {
+    currentCues.value = []
   },
 )
 
@@ -155,6 +181,10 @@ watch(
     if (v) emit('error', v)
   },
 )
+
+// Expose the reactive state and controls so consumers (e.g. the playground's
+// observed-state panel) can read the player without reaching into the DOM.
+defineExpose({ state, controls })
 
 // ─── Thumbnails ───
 const thumbnailCues = ref<ThumbnailCue[]>([])
@@ -394,6 +424,7 @@ function onTouchStart(e: TouchEvent) {
             :playback-rates="playbackRates"
             :available-qualities="state.availableQualities"
             :current-quality="state.currentQuality"
+            :is-hls="state.isHls"
             :is-fullscreen="state.isFullscreen"
             @set-speed="controls.setSpeed"
             @set-quality="controls.setQuality"

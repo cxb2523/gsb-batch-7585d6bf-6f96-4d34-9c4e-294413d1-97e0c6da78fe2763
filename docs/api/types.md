@@ -35,6 +35,7 @@ interface PlayerState {
   isFullscreen: boolean
   isPiP:        boolean
   isLive:       boolean
+  isHls:        boolean
 
   playbackRate:       number
   currentQuality:     number | 'auto'
@@ -62,6 +63,7 @@ interface PlayerState {
 | `isFullscreen` | `boolean` | Fullscreen is active |
 | `isPiP` | `boolean` | Picture-in-Picture is active |
 | `isLive` | `boolean` | Source is a live stream (duration is `Infinity`) |
+| `isHls` | `boolean` | Current source is played through hls.js (the quality menu is only available then) |
 | `playbackRate` | `number` | Current playback speed |
 | `currentQuality` | `number \| 'auto'` | Active quality value in pixels (e.g. `1080`), or `'auto'` |
 | `availableQualities` | `Quality[]` | Quality levels parsed from HLS manifest |

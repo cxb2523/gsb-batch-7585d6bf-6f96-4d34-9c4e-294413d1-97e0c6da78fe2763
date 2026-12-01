@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "media": "node scripts/generate-media.mjs"
   },
   "dependencies": {
     "@vue-player/vue": "workspace:*",

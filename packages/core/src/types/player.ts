@@ -17,6 +17,8 @@ export interface PlayerState {
   isFullscreen: boolean
   isPiP: boolean
   isLive: boolean
+  /** Current source is played through hls.js (quality menu available) */
+  isHls: boolean
 
   currentQuality: number | 'auto'
   availableQualities: Quality[]

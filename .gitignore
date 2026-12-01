@@ -9,3 +9,6 @@ dist
 docs/.vitepress/cache
 *.local
 nuxt-modules-issue.md
+
+# Generated local media fixtures (see playground/vue/scripts/generate-media.mjs)
+playground/vue/public/media/

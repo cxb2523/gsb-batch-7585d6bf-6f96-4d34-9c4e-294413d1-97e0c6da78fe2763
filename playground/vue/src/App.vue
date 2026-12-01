@@ -1,47 +1,89 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 import { VideoPlayer } from '@vue-player/vue'
+import type { Track } from '@vue-player/vue'
 
-const testTracks = [
+// ─── Fully local sources: two HLS ladders + one progressive MP4 ───
+interface PlaygroundSource {
+  key: string
+  label: string
+  src: string
+  isHls: boolean
+}
+
+const sources: PlaygroundSource[] = [
   {
-    src: '/subtitles-en.vtt',
-    label: 'English',
-    language: 'en',
-    kind: 'subtitles' as const,
-    default: true,
+    key: 'hls-a',
+    label: 'HLS A · 720/480/360',
+    src: '/media/stream-a/master.m3u8',
+    isHls: true,
   },
   {
-    src: '/subtitles-ru.vtt',
-    label: 'Русский',
-    language: 'ru',
-    kind: 'subtitles' as const,
+    key: 'hls-b',
+    label: 'HLS B · 1080/720/240',
+    src: '/media/stream-b/master.m3u8',
+    isHls: true,
+  },
+  {
+    key: 'mp4',
+    label: 'MP4 · progressive',
+    src: '/media/movie.mp4',
+    isHls: false,
   },
 ]
 
-const sources = [
-  {
-    label: 'HLS (VOD)',
-    src: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-  },
-  {
-    label: 'MP4',
-    src: 'https://www.papytane.com/mp4/lessapin.mp4',
-  },
-  {
-    label: 'Live HLS',
-    src: 'http://sample.vodobox.com/skate_phantom_flex_4k/skate_phantom_flex_4k.m3u8',
-  },
-]
-
-const testChapters = [
-  { time: 0, label: 'Intro' },
-  { time: 30, label: 'Act I' },
-  { time: 90, label: 'Act II' },
-  { time: 180, label: 'Act III' },
-  { time: 300, label: 'Finale' },
-]
+// English/Russian exist on every source (retention across switches); French
+// exists only on HLS B to demonstrate the default/off fallback.
+const tracksFor = (key: string): Track[] => {
+  const common: Track[] = [
+    { src: '/media/subs-en.vtt', label: 'English', language: 'en', kind: 'subtitles', default: true },
+    { src: '/media/subs-ru.vtt', label: 'Русский', language: 'ru', kind: 'subtitles' },
+  ]
+  if (key === 'hls-b') {
+    return [
+      ...common,
+      { src: '/media/subs-fr.vtt', label: 'Français', language: 'fr', kind: 'subtitles' },
+    ]
+  }
+  return common
+}
 
 const active = ref(sources[0])
+const tracks = computed<Track[]>(() => tracksFor(active.value.key))
+
+// Read-only mirror of the player's reactive state for the checklist panel.
+const playerRef = ref<{
+  state?: {
+    isHls: boolean
+    currentQuality: number | 'auto'
+    availableQualities: Array<{ value: number; label: string }>
+    currentTrack: Track | null
+  }
+} | null>(null)
+
+const observed = ref({
+  isHls: false,
+  currentQuality: 'auto' as number | 'auto',
+  qualityLabels: [] as string[],
+  currentTrackLabel: 'Off',
+})
+
+watchEffect(() => {
+  const s = playerRef.value?.state
+  if (!s) return
+  observed.value = {
+    isHls: s.isHls,
+    currentQuality: s.currentQuality,
+    qualityLabels: s.availableQualities.map((q) => q.label),
+    currentTrackLabel: s.currentTrack ? s.currentTrack.label : 'Off',
+  }
+})
+
+const qualitySummary = computed(() =>
+  observed.value.qualityLabels.length
+    ? observed.value.qualityLabels.join(', ')
+    : '— hidden (non-HLS or manifest pending)',
+)
 </script>
 
 <template>
@@ -52,7 +94,7 @@ const active = ref(sources[0])
           <span class="logo-icon">▶</span>
           vue-player
         </span>
-        <span class="badge">playground</span>
+        <span class="badge">switch convergence playground</span>
       </div>
     </header>
 
@@ -60,48 +102,83 @@ const active = ref(sources[0])
       <div class="player-section">
         <div class="player-wrap">
           <VideoPlayer
+            ref="playerRef"
             :src="active.src"
-            :chapters="testChapters"
-            :tracks="testTracks"
-            :thumbnails="active.src === sources[0].src ? '/thumbnails.vtt' : undefined"
+            :tracks="tracks"
             :keyboard="true"
             @error="console.error('player error', $event)"
           />
+        </div>
+
+        <div class="switch-row">
+          <button
+            v-for="s in sources"
+            :key="s.key"
+            class="source-btn"
+            :class="{ active: active.key === s.key }"
+            :data-testid="`src-${s.key}`"
+            type="button"
+            @click="active = s"
+          >
+            {{ s.label }}
+          </button>
         </div>
       </div>
 
       <aside class="sidebar">
         <section class="card">
-          <h3 class="card-title">Source</h3>
-          <div class="source-list">
-            <button
-              v-for="s in sources"
-              :key="s.src"
-              class="source-btn"
-              :class="{ active: active.src === s.src }"
-              @click="active = s"
-            >
-              {{ s.label }}
-            </button>
-          </div>
+          <h3 class="card-title">Live observed state</h3>
+          <dl class="state-grid">
+            <dt>Source</dt>
+            <dd data-testid="obs-source">{{ active.label }}</dd>
+
+            <dt>isHls</dt>
+            <dd data-testid="obs-is-hls" :class="{ on: observed.isHls }">
+              {{ String(observed.isHls) }}
+            </dd>
+
+            <dt>Quality menu</dt>
+            <dd data-testid="obs-quality-menu">{{ qualitySummary }}</dd>
+
+            <dt>currentQuality</dt>
+            <dd data-testid="obs-current-quality" class="mono">
+              {{ observed.currentQuality === 'auto' ? 'Auto' : `${observed.currentQuality}p` }}
+            </dd>
+
+            <dt>currentTrack</dt>
+            <dd data-testid="obs-current-track">{{ observed.currentTrackLabel }}</dd>
+          </dl>
+          <p class="card-hint">
+            Open the ⚙ settings menu for the Quality entry and its checkmark, and the captions
+            menu for the active subtitle track.
+          </p>
         </section>
 
         <section class="card">
-          <h3 class="card-title">Theme tokens</h3>
-          <p class="card-hint">
-            Override CSS variables on
-            <code>.vp-player</code>
-            to customise the player.
-          </p>
-          <code class="code-block">
-            .my-player {
-            <br />
-            &nbsp;&nbsp;--vp-primary: #ff6b6b;
-            <br />
-            &nbsp;&nbsp;--vp-radius: 0px;
-            <br />
-            }
-          </code>
+          <h3 class="card-title">Convergence checklist</h3>
+          <ol class="checklist">
+            <li>
+              On <b>HLS A</b>, open settings → Quality and pick <b>480p</b>. The checkmark moves to
+              480p.
+            </li>
+            <li>
+              Switch to <b>HLS B</b>. While its manifest loads, the menu shows no stale A levels; B
+              has no 480p, so it falls back to <b>Auto</b>.
+            </li>
+            <li>
+              Pick <b>720p</b> on HLS B, switch back to <b>HLS A</b> — 720p exists there and is
+              restored automatically.
+            </li>
+            <li>
+              Switch to <b>MP4</b>: the Quality entry disappears entirely and currentQuality reads
+              Auto.
+            </li>
+            <li>
+              Enable <b>Русский</b> subtitles, then switch A → B → MP4: the track and its cues
+              persist. On HLS B pick <b>Français</b>, then switch to MP4 — it falls back to the
+              default English track with no stale French cue.
+            </li>
+          </ol>
         </section>
       </aside>
     </main>
@@ -118,7 +195,6 @@ const active = ref(sources[0])
   padding: 0;
 }
 
-/* ─── Base ─── */
 :root {
   --pg-bg: #0b0b0f;
   --pg-surface: #111118;
@@ -140,7 +216,6 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ─── Header ─── */
 .header {
   position: sticky;
   top: 0;
@@ -148,7 +223,6 @@ body {
   border-bottom: 1px solid var(--pg-border);
   background: rgba(11, 11, 15, 0.8);
   backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 .header-inner {
@@ -167,8 +241,6 @@ body {
   gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--pg-text-1);
 }
 
 .logo-icon {
@@ -184,27 +256,24 @@ body {
   border-radius: 9999px;
   font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.04em;
 }
 
-/* ─── Layout ─── */
 .main {
   max-width: 1200px;
   margin: 0 auto;
   padding: 40px 24px;
   display: grid;
-  grid-template-columns: 1fr 280px;
+  grid-template-columns: 1fr 320px;
   gap: 32px;
   align-items: start;
 }
 
-@media (max-width: 800px) {
+@media (max-width: 860px) {
   .main {
     grid-template-columns: 1fr;
   }
 }
 
-/* ─── Player ─── */
 .player-section {
   display: flex;
   flex-direction: column;
@@ -220,14 +289,41 @@ body {
     0 24px 64px rgba(0, 0, 0, 0.6);
 }
 
-/* ─── Sidebar ─── */
+.switch-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.source-btn {
+  padding: 9px 14px;
+  background: none;
+  border: 1px solid var(--pg-border);
+  border-radius: 8px;
+  color: var(--pg-text-2);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.source-btn:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  color: var(--pg-text-1);
+}
+
+.source-btn.active {
+  border-color: rgba(61, 214, 140, 0.4);
+  background: rgba(61, 214, 140, 0.08);
+  color: var(--pg-accent);
+}
+
 .sidebar {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-/* ─── Card ─── */
 .card {
   background: var(--pg-surface);
   border: 1px solid var(--pg-border);
@@ -247,65 +343,44 @@ body {
 }
 
 .card-hint {
-  font-size: 13px;
-  color: var(--pg-text-2);
-  line-height: 1.5;
-}
-
-.card-hint code {
-  font-family: ui-monospace, monospace;
   font-size: 12px;
-  background: rgba(255, 255, 255, 0.06);
-  padding: 1px 5px;
-  border-radius: 4px;
-}
-
-/* ─── Source buttons ─── */
-.source-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.source-btn {
-  display: block;
-  width: 100%;
-  padding: 9px 12px;
-  background: none;
-  border: 1px solid var(--pg-border);
-  border-radius: 8px;
   color: var(--pg-text-2);
+}
+
+.state-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 6px 12px;
   font-size: 13px;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    border-color 0.15s ease,
-    color 0.15s ease,
-    background 0.15s ease;
 }
 
-.source-btn:hover {
-  border-color: rgba(255, 255, 255, 0.16);
+.state-grid dt {
+  color: var(--pg-text-3);
+}
+
+.state-grid dd {
   color: var(--pg-text-1);
+  word-break: break-word;
 }
 
-.source-btn.active {
-  border-color: rgba(61, 214, 140, 0.4);
-  background: rgba(61, 214, 140, 0.08);
+.state-grid dd.on {
   color: var(--pg-accent);
 }
 
-/* ─── Code block ─── */
-.code-block {
-  display: block;
+.mono {
   font-family: ui-monospace, monospace;
-  font-size: 12px;
-  line-height: 1.7;
+}
+
+.checklist {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
   color: var(--pg-text-2);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--pg-border);
-  border-radius: 8px;
-  padding: 12px 14px;
+}
+
+.checklist b {
+  color: var(--pg-text-1);
 }
 </style>
