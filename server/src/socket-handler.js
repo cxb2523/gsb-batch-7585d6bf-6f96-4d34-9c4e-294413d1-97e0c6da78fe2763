@@ -51,6 +51,16 @@ const userSocketMap = new Map();
 // same game, and addPlayerToLobby/startGame don't add spectators to the
 // player list.
 //
+// Registration is socket-granular.  The list is still deduplicated by userId
+// (one entry per user per game), but each entry records WHICH socket owns it.
+// A reconnect — the same user spectating again on a new socket — REPLACES the
+// entry and forces the old socket out of the room.  All later teardown
+// (unspectate, disconnect) is ownership-checked: only the socket the entry
+// currently points at may remove the user, so a replaced socket's late
+// disconnect can never wipe the fresh connection.  See:
+//   • addSpectator()        — returns the replaced record for room eviction
+//   • removeSpectatorIfOwner() — refuses stale sockets
+//
 // Map<gameId, Map<userId, { username, joinedAt, socketId }>>
 const gameSpectators = new Map();
 
@@ -59,21 +69,45 @@ function isSpectator(gameId, userId) {
   return !!(spectators && spectators.has(userId));
 }
 
+/**
+ * Read a user's current spectator record for a game, or undefined if they
+ * aren't spectating it.  The record's `socketId` is the authority on which
+ * connection owns the registration.
+ */
+function getSpectator(gameId, userId) {
+  return gameSpectators.get(gameId)?.get(userId);
+}
+
+/**
+ * Register (or re-register) a spectator.  The list stays keyed by userId so a
+ * user never appears twice.  Returns the previous record when the same user
+ * re-spectates on a DIFFERENT socket — the caller uses its socketId to evict
+ * the stale connection from the room.  Returns null for a brand-new spectator.
+ */
 function addSpectator(gameId, userId, username, socketId) {
   let spectators = gameSpectators.get(gameId);
   if (!spectators) {
     spectators = new Map();
     gameSpectators.set(gameId, spectators);
   }
+  const previous = spectators.get(userId) || null;
   spectators.set(userId, { username, joinedAt: Date.now(), socketId });
+  return previous && previous.socketId !== socketId ? previous : null;
 }
 
-function removeSpectator(gameId, userId) {
+/**
+ * Remove a spectator ONLY when `socketId` is the connection the registration
+ * currently belongs to.  Returns true when the record was removed, false when
+ * the caller is a stale/replaced socket whose teardown must be ignored.
+ */
+function removeSpectatorIfOwner(gameId, userId, socketId) {
   const spectators = gameSpectators.get(gameId);
   if (!spectators) return false;
-  const removed = spectators.delete(userId);
+  const current = spectators.get(userId);
+  if (!current || current.socketId !== socketId) return false;
+  spectators.delete(userId);
   if (spectators.size === 0) gameSpectators.delete(gameId);
-  return removed;
+  return true;
 }
 
 /**
@@ -351,8 +385,8 @@ function registerHandlers(io) {
       // Leave any previously joined game room (spectator or player).
       const prevGame = socketGameMap.get(socket.id);
       if (prevGame && prevGame !== gameId) {
-        if (isSpectator(prevGame, currentUser.sub)) {
-          removeSpectator(prevGame, currentUser.sub);
+        if (getSpectator(prevGame, currentUser.sub)?.socketId === socket.id) {
+          removeSpectatorIfOwner(prevGame, currentUser.sub, socket.id);
         }
         socket.leave(prevGame);
         socketGameMap.delete(socket.id);
@@ -360,7 +394,20 @@ function registerHandlers(io) {
 
       socket.join(gameId);
       socketGameMap.set(socket.id, gameId);
-      addSpectator(gameId, currentUser.sub, currentUser.username, socket.id);
+
+      // Socket-granular registration.  If the same user already spectates this
+      // game on another socket, addSpectator returns that stale record: force
+      // its socket out of the room and drop its room mapping so it stops
+      // receiving broadcasts and can no longer act as a spectator.  The
+      // userId-keyed entry itself is replaced in place (no duplicate rows).
+      const replaced = addSpectator(gameId, currentUser.sub, currentUser.username, socket.id);
+      if (replaced) {
+        const staleSocket = io.sockets.sockets.get(replaced.socketId);
+        if (staleSocket) staleSocket.leave(gameId);
+        if (socketGameMap.get(replaced.socketId) === gameId) {
+          socketGameMap.delete(replaced.socketId);
+        }
+      }
 
       const latestState = gameManager.getGameSnapshot(gameId);
 
@@ -404,9 +451,12 @@ function registerHandlers(io) {
     socket.on('unspectate', () => {
       const gameId = socketGameMap.get(socket.id);
       if (!gameId) return;
-      if (!isSpectator(gameId, currentUser.sub)) return;
 
-      removeSpectator(gameId, currentUser.sub);
+      // Ownership check: a replaced (stale) socket that already lost the
+      // registration must not be able to tear down the new connection's
+      // spectator entry.
+      if (!removeSpectatorIfOwner(gameId, currentUser.sub, socket.id)) return;
+
       socket.leave(gameId);
       socketGameMap.delete(socket.id);
 
@@ -454,10 +504,14 @@ function registerHandlers(io) {
 
         // Spectator disconnects clean up silently (no spectator:left
         // broadcast, no setPlayerConnected — they aren't players).  The
-        // lobby refresh keeps spectator counts in sync.
+        // ownership guard means a replaced socket's late disconnect is a
+        // no-op: only the socket that currently owns the registration can
+        // remove the user, so a reconnecting spectator can never be wiped by
+        // their own stale connection.  The lobby refresh keeps counts in sync.
         if (isSpectator(gameId, currentUser.sub)) {
-          removeSpectator(gameId, currentUser.sub);
-          broadcastLobbyUpdate();
+          if (removeSpectatorIfOwner(gameId, currentUser.sub, socket.id)) {
+            broadcastLobbyUpdate();
+          }
           return;
         }
 
