@@ -386,10 +386,43 @@ var Module = {
     this.totalDependencies = Math.max(this.totalDependencies, left);
   },
 };
-var notifications = [];
-var webViewIframe = null;
-var storedScripts = [];
-var webviewDomLoaded = false;
+// Web view bridge. The lifecycle state machine lives in js/webview-bridge.js and
+// is the single implementation used by index.html and the browser tests. When
+// this file is loaded on its own via a <script src> during parsing, hand the
+// options to the module before it arrives so it installs the webView* globals
+// as soon as it is parsed.
+var webViewBridgeOptions = {
+  document: document,
+  window: window,
+  readFile: function (path) {
+    return readLocalFile(path);
+  },
+  sendToNative: function (message) {
+    Module.ccall("app_webview_message", "v", ["string"], [message]);
+  },
+  setGameFocus: function () {
+    Module.ccall("set_game_focus", "v", ["number"], [true]);
+  },
+};
+var webViewBridge = null;
+if (typeof installWebViewBridge === "function") {
+  webViewBridge = installWebViewBridge(webViewBridgeOptions);
+} else if (
+  typeof document !== "undefined" &&
+  document.currentScript &&
+  document.readyState === "loading"
+) {
+  window.__webViewBridgePendingOptions = webViewBridgeOptions;
+  document.write(
+    '<script src="' +
+      new URL("webview-bridge.js", document.currentScript.src).href +
+      '"><\/script>'
+  );
+  // The synchronously-written script runs before this line in most engines;
+  // fall back to the exposed instance if it installed itself on load.
+  webViewBridge = window.webViewBridge || null;
+}
+
 async function isUrlFound(url) {
   try {
     const response = await fetch(url, {
@@ -408,88 +441,6 @@ function checkHintFileExist(src, li) {
       Module.ccall("hint_file_exists", "v", ["number"], [li]);
     }
   });
-}
-
-function postStored() {
-  for (var i = 0; i < storedScripts.length; i++) {
-    webViewIframe.contentWindow.postMessage("eval:" + storedScripts[i], "*");
-  }
-  storedScripts = [];
-}
-
-function onWebviewDomContentLoaded() {
-  webviewDomLoaded = true;
-  postStored();
-}
-
-function webViewPostMessage(message) {
-  Module.ccall("app_webview_message", "v", ["string"], [message]);
-}
-
-function webViewError(type, message) {
-  webViewPostMessage(`error|${type}|${message}`);
-}
-
-function webViewClose() {
-  try {
-    var content = document.getElementById("webview_content");
-    content.style.display = "none";
-    if (content.contains(webViewIframe)) {
-      webviewDomLoaded = false;
-      webViewIframe.contentWindow.removeEventListener(
-        "DOMContentLoaded",
-        onWebviewDomContentLoaded
-      );
-      content.removeChild(webViewIframe);
-    }
-    setTimeout(function () {
-      Module.ccall("set_game_focus", "v", ["number"], [true]);
-    }, 100);
-  } catch (err) {
-    webViewError("unknown", err);
-  }
-}
-
-function webViewOpen(path) {
-  try {
-    let arr = readLocalFile(path);
-    let html = new TextDecoder("utf-8").decode(arr);
-    if (webViewIframe == null) {
-      window.onmessage = function (e) {
-        webViewPostMessage(e.data);
-      };
-    }
-    html = html.replace("common.js", `webapp/view_common.js`);
-    html = html.replace("common.css", `webapp/view_common.css`);
-    var content = document.getElementById("webview_content");
-    content.style.display = "block";
-    webViewIframe = document.createElement("iframe");
-    webViewIframe.classList.add("webview");
-    webViewIframe.allowtransparency = true;
-    content.appendChild(webViewIframe);
-    webViewIframe.contentWindow.document.open();
-    webviewDomLoaded = false;
-    webViewIframe.contentWindow.addEventListener(
-      "DOMContentLoaded",
-      onWebviewDomContentLoaded
-    );
-    webViewIframe.contentWindow.document.write(html);
-    webViewIframe.contentWindow.document.close();
-  } catch (err) {
-    webViewError("unknown", err);
-  }
-}
-
-function webViewExecuteJS(jsString) {
-  try {
-    if (!webviewDomLoaded) {
-      storedScripts.push(jsString);
-    } else {
-      webViewIframe.contentWindow.postMessage("eval:" + jsString, "*");
-    }
-  } catch (err) {
-    webViewError("unknown", err);
-  }
 }
 
 function getHostname() {

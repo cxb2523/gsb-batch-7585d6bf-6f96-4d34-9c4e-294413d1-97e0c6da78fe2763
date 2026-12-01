@@ -1,0 +1,778 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>webview bridge test</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 16px;
+        color: #111;
+      }
+      h1 {
+        font-size: 18px;
+      }
+      #webview_content {
+        position: relative;
+        width: 100%;
+        height: 220px;
+        border: 1px dashed #999;
+        display: none;
+      }
+      .webview {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #fff;
+      }
+      pre {
+        background: #f5f5f5;
+        padding: 10px;
+        white-space: pre-wrap;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .pass {
+        color: #067d17;
+      }
+      .fail {
+        color: #c40000;
+        font-weight: 700;
+      }
+      button {
+        margin: 2px 4px 2px 0;
+      }
+    </style>
+    <!-- The real bridge under test: the same file the game loads. -->
+    <script src="../js/webview-bridge.js"></script>
+  </head>
+  <body>
+    <h1>WebView bridge — local sample &amp; automated tests</h1>
+    <p>
+      The iframe below is driven through the exact native-facing functions
+      (<code>webViewOpen</code>, <code>webViewClose</code>,
+      <code>webViewExecuteJS</code>, <code>webViewPostMessage</code>,
+      <code>webViewError</code>). Scripts are delivered to the page as
+      <code>"eval:&lt;source&gt;"</code> messages, exactly like the game.
+    </p>
+
+    <div id="webview_content"></div>
+
+    <p>
+      <button id="btn-open-help">webViewOpen('/help.html')</button>
+      <button id="btn-open-shop">webViewOpen('/shop.html')</button>
+      <button id="btn-exec">webViewExecuteJS(...)</button>
+      <button id="btn-ping">page → native message</button>
+      <button id="btn-close">webViewClose()</button>
+    </p>
+    <pre id="demo-log"></pre>
+
+    <h2 style="font-size: 16px">Automated results</h2>
+    <pre id="output">Running…</pre>
+
+    <script>
+      /* ------------------------------------------------------------------ *
+       * Test double: a fake virtual filesystem whose pages talk back.
+       * ------------------------------------------------------------------ */
+      function buildViewHtml(path) {
+        return (
+          "<!doctype html><html><head><meta charset='utf-8'>" +
+          "<link rel='stylesheet' href='common.css'>" +
+          "</head><body>" +
+          "<div id='doc' data-path='" +
+          path +
+          "'></div>" +
+          "<!-- scripts: common.js -->" +
+          "<script>" +
+          "(function(){" +
+          "  window.__docId = " +
+          JSON.stringify(path) +
+          ";" +
+          "  window.__executed = [];" +
+          "  window.__received = [];" +
+          "  window.addEventListener('message', function(e){" +
+          "    var d = e.data;" +
+          "    window.__received.push(d);" +
+          "    if (typeof d === 'string' && d.indexOf('eval:') === 0) {" +
+          "      var code = d.slice(5);" +
+          "      try { (0, eval)(code); }" +
+          "      catch (err) {" +
+          "        window.__executed.push('ERROR:' + code);" +
+          "        parent.postMessage({kind:'executed', code:code, docId:window.__docId, error:String(err)}, '*');" +
+          "        return;" +
+          "      }" +
+          "      window.__executed.push(code);" +
+          "      parent.postMessage({kind:'executed', code:code, docId:window.__docId}, '*');" +
+          "    }" +
+          "  });" +
+          "})();" +
+          "<\/script></body></html>"
+        );
+      }
+
+      function readFile(path) {
+        if (path === "/missing.html") {
+          throw new Error("no such file: " + path);
+        }
+        return new TextEncoder().encode(buildViewHtml(path));
+      }
+
+      var nativeMessages = [];
+      var focusCalls = 0;
+
+      var bridge = installWebViewBridge({
+        document: document,
+        window: window,
+        readFile: readFile,
+        sendToNative: function (m) {
+          nativeMessages.push(m);
+        },
+        setGameFocus: function () {
+          focusCalls++;
+        },
+        focusDelay: 40,
+        containerId: "webview_content",
+      });
+
+      /* ------------------------------------------------------------------ *
+       * Helpers
+       * ------------------------------------------------------------------ */
+      function waitFor(fn, timeoutMs) {
+        timeoutMs = timeoutMs || 2000;
+        return new Promise(function (resolve, reject) {
+          var start = Date.now();
+          (function poll() {
+            var ok = false;
+            try {
+              ok = !!fn();
+            } catch (e) {
+              return reject(e);
+            }
+            if (ok) return resolve();
+            if (Date.now() - start > timeoutMs) {
+              return reject(new Error("timed out after " + timeoutMs + "ms"));
+            }
+            setTimeout(poll, 5);
+          })();
+        });
+      }
+
+      function waitReady() {
+        return waitFor(function () {
+          return bridge.getState() === "ready";
+        });
+      }
+
+      function waitNative(pred, timeoutMs) {
+        return waitFor(function () {
+          return nativeMessages.some(pred);
+        }, timeoutMs);
+      }
+
+      function messagesOf(kind) {
+        return nativeMessages.filter(function (m) {
+          return m && m.kind === kind;
+        });
+      }
+
+      function safeGet(win, prop) {
+        try {
+          return win[prop];
+        } catch (e) {
+          return "<cross-origin>";
+        }
+      }
+
+      function resetLog() {
+        nativeMessages.length = 0;
+      }
+
+      function assert(cond, msg) {
+        if (!cond) throw new Error(msg);
+      }
+
+      function assertEqual(actual, expected, msg) {
+        if (actual !== expected) {
+          throw new Error(
+            msg + " (expected " + JSON.stringify(expected) + ", got " +
+              JSON.stringify(actual) + ")",
+          );
+        }
+      }
+
+      var tests = [];
+      function test(name, fn) {
+        tests.push({ name: name, fn: fn });
+      }
+
+      /* ------------------------------------------------------------------ *
+       * Scenarios
+       * ------------------------------------------------------------------ */
+
+      test("globals keep their native-facing names and message format", function () {
+        assertEqual(typeof window.webViewOpen, "function", "webViewOpen");
+        assertEqual(typeof window.webViewClose, "function", "webViewClose");
+        assertEqual(typeof window.webViewExecuteJS, "function", "webViewExecuteJS");
+        assertEqual(
+          typeof window.webViewPostMessage,
+          "function",
+          "webViewPostMessage",
+        );
+        assertEqual(typeof window.webViewError, "function", "webViewError");
+      });
+
+      test("scripts injected before DOMContentLoaded queue, then run once in order", async function () {
+        resetLog();
+        webViewOpen("/help.html");
+        assertEqual(bridge.getState(), "loading", "state after open");
+        webViewExecuteJS("parent.postMessage({kind:'order', n:1}, '*')");
+        webViewExecuteJS("parent.postMessage({kind:'order', n:2}, '*')");
+        webViewExecuteJS("parent.postMessage({kind:'order', n:3}, '*')");
+        assertEqual(bridge.getQueuedScripts().length, 3, "queued count");
+
+        await waitReady();
+        assertEqual(bridge.getState(), "ready", "state after DCL");
+        assertEqual(bridge.getQueuedScripts().length, 0, "queue drained");
+        await waitNative(function () {
+          return messagesOf("order").length === 3;
+        });
+
+        assertEqual(
+          messagesOf("order").map(function (m) {
+            return m.n;
+          }).join(","),
+          "1,2,3",
+          "call order preserved",
+        );
+
+        var frameWindow = bridge.getIframe().contentWindow;
+        assertEqual(safeGet(frameWindow, "__docId"), "/help.html", "doc id");
+        var executed = safeGet(frameWindow, "__executed");
+        if (executed !== "<cross-origin>") {
+          assertEqual(executed.length, 3, "executed exactly three scripts");
+        }
+
+        // Same script must not be delivered again by a later DCL.
+        frameWindow.dispatchEvent(new Event("DOMContentLoaded"));
+        frameWindow.dispatchEvent(new Event("DOMContentLoaded"));
+        await new Promise(function (r) {
+          setTimeout(r, 40);
+        });
+        assertEqual(
+          messagesOf("order").length,
+          3,
+          "duplicate DOMContentLoaded must not re-deliver",
+        );
+        var executedAfter = safeGet(frameWindow, "__executed");
+        if (executedAfter !== "<cross-origin>") {
+          assertEqual(executedAfter.length, 3, "no re-execution after duplicate DCL");
+        }
+      });
+
+      test("scripts injected after ready are delivered immediately, not queued", async function () {
+        resetLog();
+        webViewExecuteJS("parent.postMessage({kind:'immediate', ok:true}, '*')");
+        assertEqual(bridge.getQueuedScripts().length, 0, "no queue when ready");
+        await waitNative(function () {
+          return messagesOf("immediate").length === 1;
+        });
+      });
+
+      test("consecutive open drops the previous queue, iframe and stale DCL", async function () {
+        resetLog();
+        webViewOpen("/first.html");
+        var firstFrame = bridge.getIframe();
+        var firstWindow = firstFrame.contentWindow;
+        webViewExecuteJS("parent.postMessage({kind:'stale-script'}, '*')");
+        assertEqual(bridge.getQueuedScripts().length, 1, "first queue");
+
+        webViewOpen("/second.html");
+        assertEqual(bridge.getState(), "loading", "second open is loading");
+        assertEqual(bridge.getQueuedScripts().length, 0, "old queue cleared");
+        assert(!firstFrame.parentNode, "old iframe removed from DOM");
+        assert(bridge.getIframe() !== firstFrame, "new iframe created");
+
+        // The bug: a removed iframe's DOMContentLoaded must not mark the new
+        // view ready or flush anything.
+        firstWindow.dispatchEvent(new Event("DOMContentLoaded"));
+        assertEqual(bridge.getState(), "loading", "stale DCL ignored");
+
+        webViewExecuteJS("parent.postMessage({kind:'fresh-script'}, '*')");
+        await waitReady();
+        await waitNative(function () {
+          return messagesOf("fresh-script").length === 1;
+        });
+        assertEqual(
+          messagesOf("stale-script").length,
+          0,
+          "queued script of previous view never delivered",
+        );
+
+        var secondWindow = bridge.getIframe().contentWindow;
+        assertEqual(safeGet(secondWindow, "__docId"), "/second.html", "second doc");
+        // Removing an iframe from the DOM discards its browsing context, so the
+        // old window is now inert; it must not have executed anything before.
+        var oldReceived = safeGet(firstWindow, "__received");
+        assert(
+          oldReceived === undefined || oldReceived.length === 0,
+          "old page received nothing: " + JSON.stringify(oldReceived),
+        );
+      });
+
+      test("close removes the iframe, unfocuses queue and restores game focus", async function () {
+        resetLog();
+        var frame = bridge.getIframe();
+        var oldWindow = frame.contentWindow;
+        var focusBefore = focusCalls;
+
+        webViewClose();
+        assertEqual(bridge.getState(), "closed", "state after close");
+        assertEqual(bridge.getIframe(), null, "iframe reference cleared");
+        assert(!frame.parentNode, "iframe removed from DOM");
+        assertEqual(
+          document.getElementById("webview_content").style.display,
+          "none",
+          "container hidden",
+        );
+
+        // Script and message after close must go nowhere.
+        webViewExecuteJS("parent.postMessage({kind:'after-close'}, '*')");
+        assertEqual(bridge.getQueuedScripts().length, 0, "nothing queued after close");
+
+        var nativeBefore = nativeMessages.length;
+        oldWindow.dispatchEvent(new Event("DOMContentLoaded"));
+        window.dispatchEvent(
+          new MessageEvent("message", { data: "late|page-message", source: oldWindow }),
+        );
+        assertEqual(
+          nativeMessages.length,
+          nativeBefore,
+          "stale DCL/message not forwarded after close",
+        );
+        assertEqual(bridge.getState(), "closed", "still closed");
+
+        await waitFor(function () {
+          return focusCalls === focusBefore + 1;
+        }, 500);
+      });
+
+      test("open right after close cancels the pending focus restore", async function () {
+        resetLog();
+        webViewClose();
+        var focusBefore = focusCalls;
+        webViewOpen("/again.html");
+        await new Promise(function (r) {
+          setTimeout(r, 120);
+        });
+        assertEqual(
+          focusCalls,
+          focusBefore,
+          "focus must stay in the web view after reopening",
+        );
+        assertEqual(bridge.getState(), "ready", "reopened view ready");
+      });
+
+      test("messages only from the current iframe are forwarded unchanged", async function () {
+        resetLog();
+        var current = bridge.getIframe();
+        var currentWindow = current.contentWindow;
+        var staleWindow = window; // standing in for an unrelated/stale window
+
+        webViewExecuteJS("parent.postMessage('page|hello', '*')");
+        await waitNative(function () {
+          return nativeMessages.indexOf("page|hello") !== -1;
+        });
+        assertEqual(
+          nativeMessages[nativeMessages.indexOf("page|hello")],
+          "page|hello",
+          "message forwarded verbatim",
+        );
+
+        var before = nativeMessages.length;
+        window.dispatchEvent(
+          new MessageEvent("message", { data: "spoof|ignored", source: staleWindow }),
+        );
+        assertEqual(nativeMessages.length, before, "unrelated source ignored");
+
+        // A message from the current window is accepted.
+        window.dispatchEvent(
+          new MessageEvent("message", { data: "current|ok", source: currentWindow }),
+        );
+        await waitFor(function () {
+          return nativeMessages.indexOf("current|ok") !== -1;
+        });
+      });
+
+      test("duplicate DOMContentLoaded is idempotent while ready", async function () {
+        resetLog();
+        var frameWindow = bridge.getIframe().contentWindow;
+        webViewExecuteJS("parent.postMessage({kind:'once'}, '*')");
+        await waitNative(function () {
+          return messagesOf("once").length === 1;
+        });
+        frameWindow.dispatchEvent(new Event("DOMContentLoaded"));
+        await new Promise(function (r) {
+          setTimeout(r, 40);
+        });
+        assertEqual(messagesOf("once").length, 1, "delivered exactly once");
+
+        var executed = safeGet(frameWindow, "__executed");
+        if (executed !== "<cross-origin>") {
+          assertEqual(
+            executed.filter(function (c) {
+              return c.indexOf("once") !== -1;
+            }).length,
+            1,
+            "executed exactly once",
+          );
+        }
+      });
+
+      test("failed open reports error|unknown|…, stays closed and drops later scripts", async function () {
+        resetLog();
+        webViewOpen("/missing.html");
+        assertEqual(bridge.getState(), "closed", "state after failed open");
+        assertEqual(bridge.getIframe(), null, "no iframe after failed open");
+        var last = nativeMessages[nativeMessages.length - 1];
+        assert(
+          typeof last === "string" && last.indexOf("error|unknown|") === 0,
+          "error format preserved: " + last,
+        );
+        webViewExecuteJS("parent.postMessage({kind:'ghost'}, '*')");
+        assertEqual(bridge.getQueuedScripts().length, 0, "script dropped");
+        await new Promise(function (r) {
+          setTimeout(r, 40);
+        });
+        assertEqual(messagesOf("ghost").length, 0, "nothing delivered");
+      });
+
+      test("common.js/common.css rewritten to webapp/ paths", async function () {
+        resetLog();
+        webViewOpen("/styled.html");
+        await waitReady();
+        var doc = bridge.getIframe().contentWindow.document;
+        var html = "";
+        try {
+          html = doc.documentElement.outerHTML;
+        } catch (e) {}
+        assert(
+          html.indexOf("webapp/view_common.js") !== -1,
+          "common.js path rewritten",
+        );
+        assert(
+          html.indexOf("webapp/view_common.css") !== -1,
+          "common.css path rewritten",
+        );
+      });
+
+      test("stale DOMContentLoaded cannot mark a newer view ready", async function () {
+        resetLog();
+        // Capture the first page's window before replacing it. `iframe.contentWindow`
+        // stays callable after removal in this environment, which lets us fire
+        // the exact late event the bug describes.
+        webViewOpen("/session-a.html");
+        var staleWindow = bridge.getIframe().contentWindow;
+        var staleIframe = bridge.getIframe();
+
+        webViewOpen("/session-b.html");
+        assertEqual(bridge.getState(), "loading", "new view still loading");
+
+        // If the session guard were missing, this stale event would flip the
+        // new view to ready and flush before its own document is written.
+        staleWindow.dispatchEvent(new Event("DOMContentLoaded"));
+        assertEqual(
+          bridge.getState(),
+          "loading",
+          "stale event must not mark the new view ready",
+        );
+        webViewExecuteJS("parent.postMessage({kind:'b-early'}, '*')");
+        assertEqual(bridge.getQueuedScripts().length, 1, "b script queued");
+
+        await waitReady();
+        await waitNative(function () {
+          return messagesOf("b-early").length === 1;
+        });
+        assert(staleIframe !== bridge.getIframe(), "stale frame replaced");
+      });
+
+      test("stale fallback timer from a previous open cannot ready a newer view", function () {
+        // Real Chrome fires DOMContentLoaded during document.close() for pages
+        // with no subresources, so the deferred fallback check is hard to reach
+        // with a real iframe. Drive the same code path with a fake document so
+        // the session guard is deterministic.
+        var timers = [];
+        var frames = [];
+
+        function makeFrame() {
+          var win = {
+            posted: [],
+            listeners: {},
+            addEventListener: function (type, fn) {
+              (this.listeners[type] = this.listeners[type] || []).push(fn);
+            },
+            removeEventListener: function (type, fn) {
+              this.listeners[type] = (this.listeners[type] || []).filter(
+                function (f) {
+                  return f !== fn;
+                },
+              );
+            },
+            postMessage: function (msg) {
+              this.posted.push(msg);
+            },
+            document: {
+              readyState: "complete",
+              open: function () {},
+              write: function () {},
+              close: function () {},
+            },
+          };
+          var frame = {
+            classList: { add: function () {} },
+            contentWindow: win,
+            parentNode: null,
+            removed: false,
+          };
+          frames.push(frame);
+          return frame;
+        }
+
+        var parentNode = {
+          removeChild: function (child) {
+            child.parentNode = null;
+            child.removed = true;
+          },
+        };
+        var container = {
+          style: {},
+          appendChild: function (child) {
+            child.parentNode = parentNode;
+          },
+        };
+        var fakeDoc = {
+          getElementById: function (id) {
+            return id === "fake_webview_content" ? container : null;
+          },
+          createElement: function () {
+            return makeFrame();
+          },
+        };
+
+        var aux = createWebViewBridge({
+          document: fakeDoc,
+          window: window,
+          readFile: readFile,
+          sendToNative: function () {},
+          setGameFocus: function () {},
+          setTimeout: function (fn, delay) {
+            var entry = { fn: fn, delay: delay };
+            timers.push(entry);
+            return timers.length;
+          },
+          clearTimeout: function () {},
+          containerId: "fake_webview_content",
+        });
+
+        function fireTimers(delay) {
+          timers
+            .filter(function (t) {
+              return t.delay === delay;
+            })
+            .splice(0)
+            .forEach(function (t) {
+              t.fn();
+            });
+        }
+
+        aux.open("/fake-a.html");
+        var frameA = frames[0];
+        assert(frameA.removed === false, "frame A mounted");
+        assertEqual(frameA.contentWindow.listeners.DOMContentLoaded.length, 1,
+          "frame A has a readiness listener");
+        assertEqual(timers.length, 1, "open A scheduled a fallback check");
+
+        aux.open("/fake-b.html");
+        var frameB = frames[1];
+        assert(frameA.removed, "frame A removed by the new open");
+        assertEqual(frameA.contentWindow.listeners.DOMContentLoaded.length, 0,
+          "frame A listener detached");
+        assertEqual(aux.getState(), "loading", "view B is loading");
+
+        aux.executeJS("queued-on-b");
+
+        // Fire A's deferred readiness check and its listener: both belong to a
+        // torn-down session and must do nothing.
+        timers[0].fn();
+        frameA.contentWindow.listeners.DOMContentLoaded.forEach(function (fn) {
+          fn();
+        });
+        assertEqual(aux.getState(), "loading", "stale callbacks ignored");
+        assertEqual(frameB.contentWindow.posted.length, 0, "nothing delivered yet");
+
+        // B's own deferred check readies the view and flushes once.
+        timers[1].fn();
+        assertEqual(aux.getState(), "ready", "view B ready");
+        assertEqual(frameB.contentWindow.posted.join(","), "eval:queued-on-b",
+          "queued script delivered once");
+
+        // Re-firing the stale check after ready changes nothing.
+        timers[0].fn();
+        assertEqual(frameB.contentWindow.posted.length, 1, "no duplicate delivery");
+        assertEqual(aux.getState(), "ready", "still ready");
+
+        aux.close();
+        assert(frameB.removed, "close removed frame B");
+        assertEqual(aux.getState(), "closed", "closed");
+      });
+
+      test("rapid open/close cycles leave exactly one stable state", async function () {
+        resetLog();
+        // Interleave opens, injections and closes without waiting, the way
+        // repeated user taps on help/shop buttons behave in the real game.
+        for (var i = 0; i < 25; i++) {
+          webViewOpen("/cycle-" + i + ".html");
+          webViewExecuteJS("parent.postMessage({kind:'cycle', i:" + i + "}, '*')");
+          if (i % 3 === 0) {
+            webViewClose();
+            webViewExecuteJS("parent.postMessage({kind:'after', i:" + i + "}, '*')");
+          }
+        }
+        webViewOpen("/cycle-final.html");
+        webViewExecuteJS("parent.postMessage({kind:'final'}, '*')");
+        await waitReady();
+        await waitNative(function () {
+          return messagesOf("final").length === 1;
+        });
+
+        assertEqual(bridge.getState(), "ready", "final state");
+        assertEqual(bridge.getQueuedScripts().length, 0, "queue drained");
+        assertEqual(
+          document.querySelectorAll("#webview_content iframe").length,
+          1,
+          "exactly one iframe in the DOM",
+        );
+        assertEqual(
+          bridge.getIframe().contentWindow.__docId,
+          "/cycle-final.html",
+          "final page is the visible one",
+        );
+        // Every queued script belonged to a view that was torn down: the only
+        // delivery from the final round is its own 'final' script.
+        assertEqual(
+          messagesOf("cycle").length,
+          0,
+          "no stale cycle script delivered",
+        );
+        assertEqual(
+          messagesOf("after").length,
+          0,
+          "no post-close script delivered",
+        );
+        // A single message listener must be live: one page message = one
+        // native call, never N duplicates from leaked listeners.
+        var before = nativeMessages.length;
+        bridge
+          .getIframe()
+          .contentWindow.postMessage("probe|once", "*");
+        // Direct postMessage from the parent is not the page; the bridge only
+        // forwards page-originated messages, so this must not be forwarded.
+        await new Promise(function (r) {
+          setTimeout(r, 60);
+        });
+        assertEqual(
+          nativeMessages.length,
+          before,
+          "parent-originated messages are not forwarded",
+        );
+      });
+
+      /* ------------------------------------------------------------------ *
+       * Runner + demo panel
+       * ------------------------------------------------------------------ */
+      var results = [];
+
+      async function runAll() {
+        results = [];
+        for (var i = 0; i < tests.length; i++) {
+          var t = tests[i];
+          try {
+            await t.fn();
+            results.push({ name: t.name, ok: true });
+          } catch (e) {
+            results.push({
+              name: t.name,
+              ok: false,
+              error: (e && e.message) || String(e),
+            });
+          }
+        }
+        try {
+          webViewClose();
+        } catch (e) {}
+
+        var lines = results.map(function (r) {
+          return r.ok ? "PASS  " + r.name : "FAIL  " + r.name + "\n      " + r.error;
+        });
+        var failed = results.filter(function (r) {
+          return !r.ok;
+        }).length;
+        var summary =
+          failed === 0
+            ? "RESULT: PASS " + results.length + "/" + results.length
+            : "RESULT: FAIL " + failed + "/" + results.length + " failed";
+        lines.push("", summary);
+        document.getElementById("output").textContent = lines.join("\n");
+        document.title = summary;
+        window.__webviewTestResults = results;
+        return results;
+      }
+
+      window.runWebViewTests = runAll;
+
+      var demoLog = document.getElementById("demo-log");
+      function logDemo(s) {
+        demoLog.textContent += s + "\n";
+      }
+      function demo(label, fn) {
+        try {
+          fn();
+          logDemo(label + " -> state=" + bridge.getState() +
+            " queued=" + bridge.getQueuedScripts().length);
+        } catch (e) {
+          logDemo(label + " -> threw: " + e.message);
+        }
+      }
+      document.getElementById("btn-open-help").onclick = function () {
+        demo("open /help.html", function () {
+          webViewOpen("/help.html");
+        });
+      };
+      document.getElementById("btn-open-shop").onclick = function () {
+        demo("open /shop.html", function () {
+          webViewOpen("/shop.html");
+        });
+      };
+      document.getElementById("btn-exec").onclick = function () {
+        demo("executeJS", function () {
+          webViewExecuteJS(
+            "parent.postMessage({kind:'demo', at:Date.now()}, '*')",
+          );
+        });
+      };
+      document.getElementById("btn-ping").onclick = function () {
+        demo("executeJS ping", function () {
+          webViewExecuteJS("parent.postMessage('ping|from-page', '*')");
+        });
+      };
+      document.getElementById("btn-close").onclick = function () {
+        demo("close", function () {
+          webViewClose();
+        });
+      };
+
+      window.addEventListener("DOMContentLoaded", function () {
+        runAll();
+      });
+    </script>
+  </body>
+</html>
