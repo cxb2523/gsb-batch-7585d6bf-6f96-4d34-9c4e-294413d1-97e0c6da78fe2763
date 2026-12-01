@@ -17,6 +17,7 @@ import type {
   TopologySchema,
 } from '../core/telemetry/types';
 import type { CmsState, LayoutPositionsPatch, TopologyFilterState } from '../core/cms/types';
+import { LayoutSaveQueue, snapshotLayout } from '../core/cms/layout-save-queue';
 import { classifyEdgeLayer, IsometricEngine, type EdgeLayer } from '../core/engine';
 import {
   getThemePreference,
@@ -99,6 +100,7 @@ let activeAdapters: TelemetryAdapter[] = [];
 let unsubSnapshot: (() => void) | null = null;
 let unsubscribeTheme: (() => void) | null = null;
 let saveStatusTimer: ReturnType<typeof setTimeout> | null = null;
+let layoutSaveQueue: LayoutSaveQueue | null = null;
 let disposed = false;
 
 const topology = computed<TopologySchema>(() => cmsState.value.topology);
@@ -263,6 +265,8 @@ function handleModeChange(mode: TelemetryMode): void {
   if (mode === 'live' && datasetMode.value === 'demo') return;
 
   telemetryMode.value = mode;
+  // Responses from the previous mode's in-flight layout save are stale.
+  layoutSaveQueue?.invalidate();
   applyTelemetryMode(mode);
 }
 
@@ -346,29 +350,54 @@ function applyLayoutPatchLocally(state: CmsState, patch: LayoutPositionsPatch): 
   };
 }
 
-async function handleLayoutChange(patch: LayoutPositionsPatch): Promise<void> {
-  cmsState.value = applyLayoutPatchLocally(cmsState.value, patch);
-  setSaveStatus('saving');
+/** Pushes an authoritative CMS layout back into the 3D engine after a rollback. */
+function syncEngineLayout(state: CmsState): void {
+  engine?.applyLayoutSnapshot(snapshotLayout(state));
+}
 
-  try {
-    const response = await fetch('/api/cms/positions', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
+async function sendLayoutPatch(patch: LayoutPositionsPatch): Promise<CmsState> {
+  const response = await fetch('/api/cms/positions', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
 
-    if (!response.ok) {
-      throw new Error(`Layout save failed: ${response.status}`);
-    }
-
-    const saved = normalizeCmsState(await response.json());
-    if (disposed) return;
-
-    cmsState.value = saved;
-    setSaveStatus('saved');
-  } catch {
-    if (!disposed) setSaveStatus('error');
+  if (!response.ok) {
+    throw new Error(`Layout save failed: ${response.status}`);
   }
+
+  return normalizeCmsState(await response.json());
+}
+
+function ensureLayoutSaveQueue(): LayoutSaveQueue {
+  if (layoutSaveQueue !== null) return layoutSaveQueue;
+
+  layoutSaveQueue = new LayoutSaveQueue(
+    {
+      readState: () => cmsState.value,
+      writeState: (state) => {
+        cmsState.value = state;
+      },
+      applyPatch: applyLayoutPatchLocally,
+      send: sendLayoutPatch,
+      onStatus: (status) => {
+        if (disposed) return;
+        setSaveStatus(status);
+      },
+      onRollback: (state) => {
+        if (disposed) return;
+        syncEngineLayout(state);
+      },
+    },
+    cmsState.value,
+  );
+
+  return layoutSaveQueue;
+}
+
+function handleLayoutChange(patch: LayoutPositionsPatch): void {
+  if (disposed) return;
+  ensureLayoutSaveQueue().enqueue(patch);
 }
 
 async function loadCmsState(): Promise<CmsState> {
@@ -485,6 +514,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  layoutSaveQueue?.dispose();
+  layoutSaveQueue = null;
   window.removeEventListener('keydown', handleKeydown);
 
   unsubscribeTheme?.();

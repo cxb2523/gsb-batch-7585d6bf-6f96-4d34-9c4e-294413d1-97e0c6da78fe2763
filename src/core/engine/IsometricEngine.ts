@@ -11,7 +11,7 @@ import type {
   TopologyNode,
   TopologySchema,
 } from '../telemetry/types';
-import type { LayoutPositionsPatch } from '../cms/types';
+import type { LayoutPositionsPatch, LayoutSnapshot } from '../cms/types';
 import type { ResolvedTheme } from '../theme';
 import {
   createNode,
@@ -395,7 +395,6 @@ export class IsometricEngine {
    */
   applyFilter(visibleNodeIds: Set<string> | null): void {
     this.visibleNodeIds = visibleNodeIds === null ? null : new Set(visibleNodeIds);
-    const visibleSet = this.visibleNodeIds;
 
     for (const node of this.nodes) {
       const visible = this.isNodeVisible(node.id);
@@ -403,6 +402,27 @@ export class IsometricEngine {
       node.labelObject.visible = visible;
       node.labelElement.style.display = visible ? '' : 'none';
     }
+
+    this.syncGroupVisuals();
+    this.edges.setVisibleNodes(this.visibleNodeIds);
+
+    if (this.hovered?.kind === 'node' && !this.isNodeVisible(this.hovered.id)) {
+      this.setHovered(null);
+    }
+    if (this.selected?.kind === 'node' && !this.isNodeVisible(this.selected.id)) {
+      this.commitSelection(null, true);
+    }
+
+    this.fitToView();
+  }
+
+  /**
+   * Recomputes every group plate's visible size and label position from the
+   * current node positions and filter. Unfiltered groups show their stored
+   * bounds; filtered groups shrink-to-fit around their visible children.
+   */
+  private syncGroupVisuals(): void {
+    const visibleSet = this.visibleNodeIds;
 
     for (const group of this.groupVisuals) {
       if (visibleSet === null) {
@@ -423,49 +443,105 @@ export class IsometricEngine {
       group.labelObject.visible = visible;
       group.labelElement.style.display = visible ? '' : 'none';
 
-      if (visible) {
-        const pad = 1.45;
-        let minX = Number.POSITIVE_INFINITY;
-        let maxX = Number.NEGATIVE_INFINITY;
-        let minZ = Number.POSITIVE_INFINITY;
-        let maxZ = Number.NEGATIVE_INFINITY;
-        for (const child of visibleChildren) {
-          const layout = this.layouts.get(child.id);
-          const hw = (layout?.width ?? 1) / 2 + pad;
-          const hd = (layout?.depth ?? 1) / 2 + pad;
-          minX = Math.min(minX, child.position[0] - hw);
-          maxX = Math.max(maxX, child.position[0] + hw);
-          minZ = Math.min(minZ, child.position[1] - hd);
-          maxZ = Math.max(maxZ, child.position[1] + hd);
-        }
+      if (!visible) continue;
 
-        const [origX, origZ, origW, origD] = group.bounds;
-        const clampedMinX = Math.max(origX, minX);
-        const clampedMinZ = Math.max(origZ, minZ);
-        const clampedMaxX = Math.min(origX + origW, maxX);
-        const clampedMaxZ = Math.min(origZ + origD, maxZ);
-        const fitW = Math.max(Math.min(origW, 2.8), clampedMaxX - clampedMinX);
-        const fitD = Math.max(Math.min(origD, 2.8), clampedMaxZ - clampedMinZ);
-
-        this.applyVisualGroupBounds(group, [clampedMinX, clampedMinZ, fitW, fitD]);
+      const pad = 1.45;
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minZ = Number.POSITIVE_INFINITY;
+      let maxZ = Number.NEGATIVE_INFINITY;
+      for (const child of visibleChildren) {
+        const layout = this.layouts.get(child.id);
+        const hw = (layout?.width ?? 1) / 2 + pad;
+        const hd = (layout?.depth ?? 1) / 2 + pad;
+        minX = Math.min(minX, child.position[0] - hw);
+        maxX = Math.max(maxX, child.position[0] + hw);
+        minZ = Math.min(minZ, child.position[1] - hd);
+        maxZ = Math.max(maxZ, child.position[1] + hd);
       }
-    }
 
-    this.edges.setVisibleNodes(visibleSet);
+      const [origX, origZ, origW, origD] = group.bounds;
+      const clampedMinX = Math.max(origX, minX);
+      const clampedMinZ = Math.max(origZ, minZ);
+      const clampedMaxX = Math.min(origX + origW, maxX);
+      const clampedMaxZ = Math.min(origZ + origD, maxZ);
+      const fitW = Math.max(Math.min(origW, 2.8), clampedMaxX - clampedMinX);
+      const fitD = Math.max(Math.min(origD, 2.8), clampedMaxZ - clampedMinZ);
 
-    if (this.hovered?.kind === 'node' && !this.isNodeVisible(this.hovered.id)) {
-      this.setHovered(null);
+      this.applyVisualGroupBounds(group, [clampedMinX, clampedMinZ, fitW, fitD]);
     }
-    if (this.selected?.kind === 'node' && !this.isNodeVisible(this.selected.id)) {
-      this.commitSelection(null, true);
-    }
-
-    this.fitToView();
   }
 
   /** Toggles Traffic / Database / Storage edge layers in the 3D scene. */
   setVisibleEdgeLayers(layers: Set<EdgeLayer>): void {
     this.edges.setVisibleLayers(layers);
+  }
+
+  /**
+   * Repaints node positions and group bounds from an authoritative snapshot.
+   * Used by save rollback so the 3D scene, edge routes, selection reticle and
+   * group plates all match the restored CMS coordinates, not just Vue data.
+   */
+  applyLayoutSnapshot(snapshot: LayoutSnapshot): void {
+    let changed = false;
+    let groupsChanged = false;
+
+    for (const entry of snapshot.nodes) {
+      const node = this.nodeById.get(entry.id);
+      if (!node) continue;
+      const [x, z] = entry.position;
+      const layout = this.layouts.get(entry.id);
+      const topologyNode = this.nodeTopologyById.get(entry.id);
+      if (
+        Math.abs(node.group.position.x - x) < 1e-4 &&
+        Math.abs(node.group.position.z - z) < 1e-4 &&
+        layout !== undefined &&
+        Math.abs(layout.x - x) < 1e-4 &&
+        Math.abs(layout.z - z) < 1e-4
+      ) {
+        continue;
+      }
+
+      node.group.position.x = x;
+      node.group.position.z = z;
+      if (layout) {
+        layout.x = x;
+        layout.z = z;
+      }
+      if (topologyNode) topologyNode.position = [x, z];
+      changed = true;
+    }
+
+    for (const entry of snapshot.groups) {
+      const group = this.groupById.get(entry.id);
+      if (!group) continue;
+      const [x, z, width, depth] = entry.bounds;
+      const [cx, cz, cw, cd] = group.bounds;
+      if (
+        Math.abs(cx - x) < 1e-4 &&
+        Math.abs(cz - z) < 1e-4 &&
+        Math.abs(cw - width) < 1e-4 &&
+        Math.abs(cd - depth) < 1e-4
+      ) {
+        continue;
+      }
+
+      // Update both the stored bounds and the live topology object, then let
+      // syncGroupVisuals re-derive any filtered shrink-to-fit display bounds.
+      group.bounds = [x, z, width, depth];
+      const topologyGroup = this.topologyGroupById.get(group.id);
+      if (topologyGroup) topologyGroup.bounds = [x, z, width, depth];
+      groupsChanged = true;
+    }
+
+    // Recompute plates whenever nodes or groups moved so that, under an active
+    // filter, the shrink-to-fit plate size, border and label track the restored
+    // coordinates instead of keeping the dragged layout.
+    if (changed || groupsChanged) this.syncGroupVisuals();
+    if (changed) {
+      this.edges.rebuildRoutes(this.layouts);
+      this.updateReticleTarget();
+    }
   }
 
   /** Enables 3D dragging of nodes and group plates on the ground plane. */

@@ -48,6 +48,15 @@ export interface LayoutPositionsPatch {
   groups?: Array<{ id: string; bounds: [number, number, number, number] }>;
 }
 
+/**
+ * Immutable, layout-only view of a CMS state. Used to repaint the 3D engine
+ * and to roll local coordinates back to the last confirmed save.
+ */
+export interface LayoutSnapshot {
+  nodes: Array<{ id: string; position: [number, number] }>;
+  groups: Array<{ id: string; bounds: [number, number, number, number] }>;
+}
+
 export interface TopologyFilterState {
   projectIds: string[];
   categoryIds: string[];
