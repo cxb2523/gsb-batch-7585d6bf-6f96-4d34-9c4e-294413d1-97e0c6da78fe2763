@@ -301,9 +301,25 @@ function onsets(mono, sr) {
   return out;
 }
 
-function checkAudio(wavB64, marks, shots) {
-  if (!wavB64) return { id: 'audio-sync', status: 'WARN', items: [], summary: 'no renderAudio: sync not checked' };
-  const { mono, sr, peak } = readWav(Buffer.from(wavB64, 'base64'));
+// audio is { b64 } on success, { error } when renderAudio() threw, or a falsy/empty b64 when it returned
+// nothing. Any of those downgrades only this format's audio-sync check to WARN; the rest of the format's
+// checks (and the process) carry on.
+function checkAudio(audio, marks, shots) {
+  if (audio && audio.error != null) {
+    const msg = String(audio.error).slice(0, 200);
+    return { id: 'audio-sync', status: 'WARN', items: [`WARN renderAudio() threw for this format: ${msg}`],
+      summary: `renderAudio() threw (${msg}); sync not checked for this format` };
+  }
+  const wavB64 = audio && audio.b64;
+  if (!wavB64) return { id: 'audio-sync', status: 'WARN', items: ['WARN renderAudio() returned no audio for this format'],
+    summary: 'renderAudio() returned empty: sync not checked for this format' };
+  let parsed;
+  try { parsed = readWav(Buffer.from(wavB64, 'base64')); }
+  catch (e) {
+    return { id: 'audio-sync', status: 'WARN', items: [`WARN renderAudio() returned unreadable audio: ${e.message}`],
+      summary: `unreadable audio (${e.message}); sync not checked for this format` };
+  }
+  const { mono, sr, peak } = parsed;
   const on = onsets(mono, sr), items = []; let hit = 0;
   for (const m of marks) {
     const near = on.reduce((b, o) => Math.abs(o - m) < Math.abs(b - m) ? o : b, Infinity);
@@ -334,9 +350,10 @@ function checkDensity(samples, W, H, shots) {
 }
 
 // ====================================================================================================
-// Run one format
+// Run one format. Each format opens the work fresh (its own browser/page), so the sample sequence and the
+// in-page still-frame anchor start clean: nothing from the previous format leaks into this one's stats.
 // ====================================================================================================
-async function lintFormat(html, format, step, audioCache) {
+async function lintFormat(html, format, step) {
   const t0 = Date.now();
   const { browser, page, meta, w: W, h: H } = await openWork(html, format, instrument);
   try {
@@ -351,19 +368,28 @@ async function lintFormat(html, format, step, audioCache) {
       const seen = r.texts.filter(d => d.a >= VISIBLE_ALPHA && area(d.box) >= 1 && onScreen(d.box, W, H));
       r.vis = seen.filter(d => d.k >= MAP_SCALE); r.map = seen.filter(d => d.k < MAP_SCALE); samples.push(r);
     }
-    if (audioCache.b64 === undefined) audioCache.b64 = await page.evaluate(async () => __anim.renderAudio ? await __anim.renderAudio() : null);
+    // Audio is rendered exactly once per format, on this format's own page: a work may key its score off
+    // the canvas size, so another format's track must never be reused. A throw or an empty return only
+    // downgrades this format's audio-sync check to WARN (see checkAudio); it must not kill the run.
+    let audio, audioNote;
+    try {
+      const b64 = await page.evaluate(async () => __anim.renderAudio ? await __anim.renderAudio() : null);
+      audio = { b64 }; audioNote = b64 ? 'audio rendered' : 'audio empty';
+    } catch (e) {
+      audio = { error: (e && e.message) || String(e) }; audioNote = 'audio threw';
+    }
     const shots = meta.shots;
     const checks = [
       checkTextSize(samples, W, H, shots), checkSafeArea(samples, W, H, shots), checkOverlap(samples, shots, step),
       checkStatic(samples, shots), checkEmpty(samples, shots), checkShots(shots, D, fps),
-      checkAudio(audioCache.b64, meta.marks, shots), checkDensity(samples, W, H, shots),
+      checkAudio(audio, meta.marks, shots), checkDensity(samples, W, H, shots),
     ];
-    return { format, duration: D, samples: samples.length, step, secs: +((Date.now() - t0) / 1000).toFixed(1), checks };
+    return { format, duration: D, samples: samples.length, step, audio: audioNote, secs: +((Date.now() - t0) / 1000).toFixed(1), checks };
   } finally { await browser.close(); }
 }
 
 function printReport(html, r) {
-  console.log(`\nlint ${r.format}  ${html}  (${r.duration}s, ${r.samples} samples every ${r.step}s, ${r.secs}s)`);
+  console.log(`\nlint ${r.format}  ${html}  (${r.duration}s, ${r.samples} samples every ${r.step}s, ${r.audio}, ${r.secs}s)`);
   console.log('| check | status | evidence |\n|---|---|---|');
   for (const c of r.checks) console.log(`| ${c.id} | ${c.status} | ${c.summary} |`);
   for (const c of r.checks) {
@@ -382,8 +408,9 @@ function printReport(html, r) {
 const a = parseArgs(process.argv.slice(2));
 if (!a._[0]) { console.log('usage: node harness/lint.mjs <work/index.html> [--format 16x9|9x16|4x5 | --all-formats] [--json out.json] [--step 0.1]'); process.exit(2); }
 const formats = a['all-formats'] ? ['16x9', '9x16'] : [a.format || '16x9'];   // 16:9 and 9:16 are the formats every work ships
-const step = Number(a.step || 0.1), audioCache = {}, results = [];
-for (const f of formats) { const r = await lintFormat(a._[0], f, step, audioCache); printReport(a._[0], r); results.push(r); }
+const step = Number(a.step || 0.1), results = [];
+// Each format is linted fully independently: its own browser, its own sample sequence, its own audio render.
+for (const f of formats) { const r = await lintFormat(a._[0], f, step); printReport(a._[0], r); results.push(r); }
 if (a.json) { ensureDir(path.dirname(path.resolve(a.json))); fs.writeFileSync(a.json, JSON.stringify({ file: a._[0], results }, null, 2)); }
 const fails = results.reduce((n, r) => n + r.checks.filter(c => c.status === 'FAIL').length, 0);
 console.log(fails ? `\nlint: ${fails} FAIL` : '\nlint: OK (0 FAIL)');
