@@ -38,7 +38,7 @@ A reel is one folder:
 
 `make.sh` makes the voice, aligns every word (`audio/words_new.json`), mixes the sound, renders the shots in parallel and writes `<folder>/<folder name>.mp4`.
 
-**Timing:** `audio/words_ref.json` is the voice the shots were timed against. When the voice changes but the words don't, `make.sh` warps the shots onto the new take, so a new recording needs no edits. If the script changes, delete `audio/words_ref.json` (the next take becomes the reference) and re-time `shots.js`.
+**Timing:** `audio/words_ref.json` is the voice the shots were timed against. When the voice changes but the words don't, `align.py` writes `audio/warp.json` (a strictly increasing list of `[old_seconds, new_seconds]` anchors that covers the start and end of both takes) and `make.sh` warps the shots onto the new take, so a new recording needs no edits. `web/main.js`, `audio.py` and `render.js` all read the same warp: the picture is `new_end` long, shot bounds, whip transitions and captions are computed on the new timeline, and SFX/music written in old seconds are moved onto the new one. The mix is exactly as long as the picture. If the take doesn't read `script.json` (or says a lot of extra or missing words) `align.py` stops with a readable message and writes nothing, so the previous warp keeps working. If the script changes, delete `audio/words_ref.json` (the next take becomes the reference) and re-time `shots.js`.
 
 ## Steps
 1. **Script.** About 110 to 120 words for 38 to 40 seconds, one idea per sentence: a "what if" hook, the common belief, a turn on "But", examples that build, one shot that shows the mechanism, and a payoff that answers the hook. Show it to the user before animating.
@@ -46,7 +46,7 @@ A reel is one folder:
 3. **Folder.** `cp -r "$ENGINE/template" <reel>`, then empty its `audio/` and replace `script.json` (and `captions.json`).
 4. **Voice.** In the folder: `"$PY" "$ENGINE/tools/tts_kokoro.py"` (free) or the user's own recording, or ElevenLabs with `ELEVENLABS_API_KEY` (`"$PY" "$ENGINE/tools/tts_elevenlabs.py" audio/vo_el.mp3`). Put the take at `audio/vo.wav`, then `"$PY" "$ENGINE/tools/align.py" audio/vo.wav` and read the word times in `audio/words_new.json`.
 5. **Shots.** Rewrite `web/shots.js`: about 10 to 12 setups, most 2 to 4 s, the explainer shot longer. A new idea gets a new setup. Start the hook in action on frame 1. Keep faces and key props out of the caption band (y about 1250 to 1420) and inside Instagram's safe area (x 100 to 980, y 220 to 1500).
-6. **Stills.** From the folder: `node "$ENGINE/tools/render.js" stills 1.5,4.2,9.0` writes `stills/`. Look at the busiest moments and fix them before a full render.
+6. **Stills.** From the folder: `node "$ENGINE/tools/render.js" stills 1.5,4.2,9.0` writes `stills/`. Times are seconds of the *current* take (the new timeline), and the still is the exact frame the video will show at that second. Look at the busiest moments and fix them before a full render. After a re-recording, `python3 "$ENGINE/tools/check_warp.py"` checks that the warp, `words.js`, the caption span and the mix length all agree.
 7. **Sound.** Edit the cues in `audio.py` against the word times.
 8. **Build.** `bash "$ENGINE/make.sh" <reel>` (keeps `audio/vo.wav`; pass `kokoro`, `elevenlabs` or a file to replace it). `WORKERS=8` on a machine with more cores. `AUDIO_ONLY=1` remixes the sound without re-rendering.
 9. **Hand over** `<reel>/<name>.mp4`.

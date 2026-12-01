@@ -3,17 +3,25 @@ const canvas = document.getElementById('c'); canvas.width = W; canvas.height = H
 const out = canvas.getContext('2d');
 const buf = document.createElement('canvas'); buf.width = W; buf.height = H; const bctx = buf.getContext('2d');
 const WARP = window.WARP || null;
-function warpMap(x, from, to) { const A = WARP.anchors; if (x <= A[0][from]) return x - A[0][from] + A[0][to]; for (let i = 0; i < A.length - 1; i++) if (x <= A[i + 1][from]) { const k = (x - A[i][from]) / (A[i + 1][from] - A[i][from]); return A[i][to] + k * (A[i + 1][to] - A[i][to]); } const L = A[A.length - 1]; return x - L[from] + L[to]; }
-const toOld = t => WARP ? warpMap(t, 1, 0) : t, toNew = t => WARP ? warpMap(t, 0, 1) : t;
-const DUR = WARP ? WARP.new_end + 0.6 : SHOTS[SHOTS.length - 1].end;
-window.SHOT_SPANS = SHOTS.map((s, i) => [toNew(s.start), i === SHOTS.length - 1 ? DUR : toNew(s.end)]);
-const TOTAL_FRAMES = Math.round(DUR * FPS);
+// warp anchors are [old_seconds, new_seconds]; 0 = old (the take shots.js was timed to), 1 = new (this take)
+function warpMap(x, from, to) { if (!WARP) return x; const A = WARP.anchors; if (x <= A[0][from]) return x - A[0][from] + A[0][to]; for (let i = 0; i < A.length - 1; i++) if (x <= A[i + 1][from]) { const k = (x - A[i][from]) / (A[i + 1][from] - A[i][from]); return A[i][to] + k * (A[i + 1][to] - A[i][to]); } const L = A[A.length - 1]; return x - L[from] + L[to]; }
+const toOld = t => warpMap(t, 1, 0), toNew = t => warpMap(t, 0, 1);
+const LAST_END = SHOTS[SHOTS.length - 1].end;
+// picture length: the end of the new take when there is a warp (audio decides), else the last shot
+const DUR = WARP ? WARP.new_end : LAST_END;
+const clampT = x => Math.min(Math.max(x, 0), DUR);
+// one warp for shot bounds, whip windows and render.js: everything below reads these
+const SHOT_SPANS = SHOTS.map((s, i) => [clampT(toNew(s.start)), i === SHOTS.length - 1 ? DUR : clampT(toNew(s.end))]);
+window.SHOT_SPANS = SHOT_SPANS;
+// unrounded frame bounds, so a still at time t and a segment render agree to the frame
+function frameOf(tNew) { return Math.round(tNew * FPS); }
+const TOTAL_FRAMES = frameOf(DUR);
 
 // grain tiles
 const grains = [];
 for (let k = 0; k < 4; k++) { const g = document.createElement('canvas'); g.width = g.height = 256; const gc = g.getContext('2d'); const id = gc.createImageData(256, 256); const R = rng(k + 11); for (let i = 0; i < id.data.length; i += 4) { const v = 128 + (R() - .5) * 120; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; } gc.putImageData(id, 0, 0); grains.push(g); }
 
-// captions: 1-3 word chunks
+// captions: 1-2 word chunks, built and held on the NEW timeline (WORDS already carry new-take times)
 const CHUNKS = (() => {
   const ch = []; let cur = null;
   WORDS.forEach((w, i) => {
@@ -21,7 +29,13 @@ const CHUNKS = (() => {
     const brk = !cur || cur.words.length >= 2 || (cur.text + ' ' + w.w).length > 13 || /[.,?!]$/.test(prev ? prev.w : '') || (prev && prev.line !== w.line);
     if (brk) { cur = { words: [w], text: w.w, s: w.s, e: w.e }; ch.push(cur); } else { cur.words.push(w); cur.text += ' ' + w.w; cur.e = w.e; }
   });
-  ch.forEach((c, i) => { const n = ch[i + 1]; c.e = n && n.s - c.e < .5 ? n.s : c.e + .25; });
+  for (let i = 0; i < ch.length; i++) {
+    const c = ch[i], n = ch[i + 1];
+    const end = n && n.s - c.e < .5 ? n.s : c.e + .25;
+    c.e = Math.min(end, DUR);
+    if (i === ch.length - 1) c.e = Math.min(c.e + .3, DUR);   // let the last caption reach the final frame
+    c.s = Math.max(0, Math.min(c.s, c.e - .05));
+  }
   return ch;
 })();
 // caption style: all lowercase, no punctuation (hyphens become spaces; letters, digits and % stay)
@@ -48,17 +62,27 @@ function blit(src, dx, blur) {
   for (let k = 0; k < n; k++) { const off = n > 1 ? (k / (n - 1) - .5) * blur : 0; out.globalAlpha = 1 / (k + 1); const x = dx + off; out.drawImage(src, x, 0); if (x > 0) out.drawImage(src, x - W, 0); if (x < 0) out.drawImage(src, x + W, 0); }
   out.restore();
 }
+function shotAt(tOld) {
+  const last = SHOTS.length - 1;
+  for (let i = 0; i < SHOTS.length; i++) {
+    const start = SHOT_SPANS[i][0];
+    // last shot owns everything to the end of the picture, so a short slot can never leave a hole
+    if (tOld >= start && (i === last || tOld < SHOT_SPANS[i][1])) return i;
+  }
+  return last;
+}
 function renderFrame(f) {
-  const tNew = f / FPS; const t = Math.min(toOld(tNew), SHOTS[SHOTS.length - 1].end - 1e-3);
-  let i = SHOTS.findIndex(s => t >= s.start && t < s.end); if (i < 0) i = SHOTS.length - 1;
+  const tNew = clampT(f / FPS);
+  const t = WARP ? clampT(toOld(tNew)) : tNew;   // the old-timeline time the shots were drawn for
+  const i = shotAt(t);
   const s = SHOTS[i];
-  const WT = .2; // whip half-length (6 frames)
+  const WT = .2; // whip half-length (6 frames), measured on the new timeline like the shot bounds
   out.setTransform(1, 0, 0, 1, 0, 0); out.fillStyle = '#000'; out.fillRect(0, 0, W, H);
-  let dx = 0, blur = 0, done = false;
-  // outgoing whip
-  if (s.tr === 'whip' && i < SHOTS.length - 1 && t > s.end - WT) { const p = easeIn((t - (s.end - WT)) / WT); dx = -p * 420; blur = p * 260; }
+  let dx = 0, blur = 0;
+  // outgoing whip: the tail of THIS shot (new-time), ending exactly on the last frame before the next shot
+  if (s.tr === 'whip' && i < SHOTS.length - 1 && tNew > SHOT_SPANS[i][1] - WT) { const p = easeIn(clamp((tNew - (SHOT_SPANS[i][1] - WT)) / WT)); dx = -p * 420; blur = p * 260; }
   const prev = SHOTS[i - 1];
-  if (prev && prev.tr === 'whip' && t < s.start + WT) { const p = 1 - easeOut((t - s.start) / WT); dx = p * 420; blur = p * 260; }
+  if (prev && prev.tr === 'whip' && tNew < SHOT_SPANS[i][0] + WT) { const p = 1 - easeOut(clamp((tNew - SHOT_SPANS[i][0]) / WT)); dx = p * 420; blur = p * 260; }
   renderShot(bctx, i, t);
   blit(buf, dx, blur);
   // grade: vignette + grain

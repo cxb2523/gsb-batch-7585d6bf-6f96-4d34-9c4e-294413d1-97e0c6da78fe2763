@@ -3,6 +3,8 @@ from scipy import signal
 SR = 44100
 import json as _j, os as _os
 WARP = _j.load(open('audio/warp.json')) if _os.path.exists('audio/warp.json') else None
+# warp.json anchors are [old_seconds, new_seconds]: old is the take web/shots.js was timed to,
+# new is this take. Every cue below is written in old seconds; place() moves it to new seconds.
 def toNew(x):
     if not WARP: return x
     A = WARP['anchors']
@@ -10,16 +12,21 @@ def toNew(x):
     for i in range(len(A) - 1):
         if x <= A[i + 1][0]: k = (x - A[i][0]) / (A[i + 1][0] - A[i][0]); return A[i][1] + k * (A[i + 1][1] - A[i][1])
     return x - A[-1][0] + A[-1][1]
-DUR = (WARP['new_end'] + 0.6 if WARP else 37.4) + 0.6
-N = int(DUR * SR)
+# the mix is exactly as long as the picture: main.js sets DUR = WARP.new_end, and so do we
+DUR = float(WARP['new_end']) if WARP else 37.4
+N = int(round(DUR * SR))
 rng = np.random.default_rng(3)
 def T(n): return np.arange(n) / SR
 def env(n, a=.005, d=.2, curve=4):
     t = T(n); e = np.minimum(1, t / max(a, 1e-4)) * np.exp(-np.maximum(0, t - a) * curve / max(d, 1e-4)); return e
-def place(buf, x, at, g=1.0):
-    i = int(toNew(at) * SR); j = min(len(buf), i + len(x))
+def _put(buf, x, at, g=1.0):
+    # place at a raw (unwarped) time: for building one SFX out of pieces
+    i = int(round(at * SR)); j = min(len(buf), i + len(x))
     if i < 0 or i >= len(buf): return
     buf[i:j] += x[:j - i] * g
+def place(buf, x, at, g=1.0):
+    # place at a cue written in old (reference-take) seconds, moved onto this take's timeline
+    _put(buf, x, toNew(at), g)
 def bp(x, lo, hi, order=2):
     b, a = signal.butter(order, [lo / (SR / 2), min(hi / (SR / 2), .99)], 'band'); return signal.lfilter(b, a, x)
 def lp(x, f, order=2):
@@ -54,7 +61,7 @@ def chime(f=1760, dur=.8):
     return (np.sin(2 * np.pi * f * t) + .5 * np.sin(2 * np.pi * f * 2.01 * t) + .3 * np.sin(2 * np.pi * f * 3 * t)) * np.exp(-t * 6) * np.minimum(1, t / .003) * .5
 def sparkle_sfx():
     out = np.zeros(int(.7 * SR))
-    for i, f in enumerate([2093, 2637, 3136, 4186]): place(out, chime(f, .5) * .5, i * .05)
+    for i, f in enumerate([2093, 2637, 3136, 4186]): _put(out, chime(f, .5) * .5, i * .05)
     return out
 def tick(): n = int(.04 * SR); t = T(n); return hp(rng.standard_normal(n), 3000) * np.exp(-t * 200) * .8 + np.sin(2 * np.pi * 2400 * t) * np.exp(-t * 150) * .4
 def pop(f=600):
@@ -66,7 +73,7 @@ def tweet():
     out = np.zeros(int(1.2 * SR))
     for i in range(4):
         n = int(.1 * SR); t = T(n); fr = 3200 + 900 * np.sin(2 * np.pi * 30 * t)
-        place(out, np.sin(2 * np.pi * np.cumsum(fr) / SR) * np.sin(np.pi * t / .1) * .25, i * .25)
+        _put(out, np.sin(2 * np.pi * np.cumsum(fr) / SR) * np.sin(np.pi * t / .1) * .25, i * .25)
     return out
 def scribble(dur=.18):
     n = int(dur * SR); t = T(n); return bp(rng.standard_normal(n), 1500, 6000) * (0.5 + .5 * np.sin(2 * np.pi * 30 * t)) * np.sin(np.pi * t / dur) * .5
@@ -78,7 +85,7 @@ def waves(dur):
     n = int(dur * SR); t = T(n); x = lp(rng.standard_normal(n), 700, 2)
     return x * (0.5 + .5 * np.sin(2 * np.pi * t / 4.5) ** 2) * .5
 def heartbeat():
-    out = np.zeros(int(.8 * SR)); place(out, thud(55, .3, .8), 0); place(out, thud(50, .3, .6), .22); return out
+    out = np.zeros(int(.8 * SR)); _put(out, thud(55, .3, .8), 0); _put(out, thud(50, .3, .6), .22); return out
 
 sfx = np.zeros(N)
 whips = [3.8, 5.45, 8.2, 13.9, 21.65, 28.95, 32.25]
@@ -228,9 +235,11 @@ VO = np.zeros(N); VO[:min(N, len(vo))] = vo[:N]
 venv = lp(np.abs(VO), 6); vtrack = np.clip(venv / .05, 0, 1)
 duck = 1 - .55 * vtrack
 mixL = VO * 1.0 + music * .22 * duck + sfx * .7
-mixR = mixL.copy()
-out = np.stack([mixL, mixR], 1)
-fade = np.ones(N); fl = int(.5 * SR); fade[-fl:] = np.linspace(1, 0, fl); out *= fade[:, None]
+# trim SFX/music that ran past the new ending (long cues near the tail) before summing
+mixL = np.pad(mixL, (0, max(0, N - len(mixL))))[:N]
+out = np.stack([mixL, mixL.copy()], 1)
+# end fade lands on the new ending: the last 0.5 s of the picture, whatever length it is
+fade = np.ones(N); fl = min(N, int(.5 * SR)); fade[N - fl:] = np.linspace(1, 0, fl); out *= fade[:, None]
 pk = np.max(np.abs(out)); out = out / pk * .89
 sf.write('audio/mix.wav', out, SR)
-print('done', out.shape, 'rms dB', 20 * np.log10(np.sqrt(np.mean(out ** 2))))
+print('done', out.shape, f'{len(out) / SR:.3f}s (picture {DUR:.3f}s)', 'rms dB', 20 * np.log10(np.sqrt(np.mean(out ** 2))))
