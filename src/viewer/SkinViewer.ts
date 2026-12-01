@@ -239,6 +239,18 @@ interface SkinViewerState {
   // Visibility and equipment
   partsVisibility: PartsVisibility;
   backEquipment: BackEquipment;
+  /**
+   * Whether the user has ever explicitly chosen the back equipment
+   * (via options.backEquipment at construction or setBackEquipment at runtime).
+   * When false, a successfully loaded cape may auto-enable the cape display once.
+   */
+  backEquipmentExplicit: boolean;
+  /**
+   * Whether a runtime setCape() call has already completed successfully.
+   * Auto-enabling the cape display may only happen on the first such load,
+   * so later loads never override an explicit "none"/"elytra" choice.
+   */
+  firstCapeLoadDone: boolean;
 
   // Performance optimization: bone matrix cache
   boneMatricesCache: Float32Array;
@@ -444,6 +456,10 @@ export async function createSkinViewer(options: SkinViewerOptions): Promise<Skin
     if (initialBackEquipment === "none" && capeTexture) {
       initialBackEquipment = "cape"; // Default to cape if texture is provided but no explicit setting
     }
+    // Only an explicit options.backEquipment counts as a user choice; the
+    // constructor default above does not prevent the first runtime setCape()
+    // from auto-enabling the cape display.
+    const initialBackEquipmentExplicit = options.backEquipment !== undefined;
 
     // Pre-allocate render objects to avoid GC pressure (using RenderState module)
     const renderBindGroups = createRenderBindGroups();
@@ -472,6 +488,8 @@ export async function createSkinViewer(options: SkinViewerOptions): Promise<Skin
       partGeometries,
       partsVisibility: createDefaultVisibility(),
       backEquipment: initialBackEquipment,
+      backEquipmentExplicit: initialBackEquipmentExplicit,
+      firstCapeLoadDone: false,
       boneMatricesCache: new Float32Array(BONE_MATRICES_SIZE),
       boneMatricesDirty: true,
       renderBindGroups,
@@ -718,13 +736,25 @@ export async function createSkinViewer(options: SkinViewerOptions): Promise<Skin
         state.capeTexture = tex;
         oldTexture?.dispose();
 
-        // Auto-enable cape display if not already showing something
-        if (state.backEquipment === "none") {
+        // Auto-enable the cape display only once: when the user has never
+        // explicitly chosen a back equipment, no runtime cape load succeeded
+        // before, and nothing is currently displayed. Any explicit "none"/
+        // "elytra" choice (including one made while this load was in flight)
+        // and every later load are preserved instead of being overwritten.
+        const shouldAutoEnableCape =
+          !state.backEquipmentExplicit &&
+          !state.firstCapeLoadDone &&
+          state.backEquipment === "none";
+        state.firstCapeLoadDone = true;
+        if (shouldAutoEnableCape) {
           state.backEquipment = "cape";
         }
       },
 
       setBackEquipment(equipment: BackEquipment) {
+        // Record the explicit user intent so later asynchronous cape loads
+        // cannot overwrite the chosen back equipment.
+        state.backEquipmentExplicit = true;
         state.backEquipment = equipment;
       },
 
