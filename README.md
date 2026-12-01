@@ -68,6 +68,14 @@ Version | Size | Link
 
 The script [WebCommands](./godot/Scripts/WebCommands.gd) adds support to call godot functions from the browser console through `godotFunctions.runCommand("COMMAND_NAME",PARAMETERS...)`
 
+* Works in both the **Develop** and the **Release** template.
+  * In the Develop template the `externalator` helper provided by the template is used.
+  * In the Release template `WebCommands` installs `godotFunctions.runCommand` itself and additionally exposes a global `runCommand(...)` alias for convenience.
+* Arguments are type-checked: a command with a declared `float`/`int`/`string`/`bool` parameter rejects invalid values with an error instead of crashing the engine.
+* `pause_game`, `unpause_game`, `toggle_pause` and `set_time_scale` sync the pause state and time scale to the info panel (`Paused`/`Running` and `Time scale: …`).
+* Unpausing never resets `Engine.time_scale`, so a time scale configured before or during the pause is preserved.
+* The bridge releases its JS callback and event listeners when the page is hidden or the app quits, and re-attaches them when the page becomes visible again.
+
 Currently the following commands are available:
 
 ### [System](./godot/Scripts/WebCommands.gd)

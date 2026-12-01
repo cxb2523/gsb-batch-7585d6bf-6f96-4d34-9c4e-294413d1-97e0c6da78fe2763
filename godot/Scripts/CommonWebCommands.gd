@@ -1,10 +1,16 @@
 extends Node
 
 func _ready():
-	var web_commands = get_node("/root/WebCommands")
+	var web_commands = get_node_or_null("/root/WebCommands")
+	if web_commands == null:
+		push_error("CommonWebCommands requires the WebCommands autoload")
+		return
+
 	var category = "CommonWebCommands"
 
-	# Register commands to be usable from the console
+	# Register commands to be usable from the console.
+	# register_command() is idempotent, so a second _ready() does not duplicate
+	# either the callbacks or the help entries.
 	web_commands.register_command(
 		"set_time_scale",
 		category,
@@ -64,7 +70,15 @@ func _ready():
 	)
 
 func set_time_scale(scale: float):
+	if not is_finite(scale):
+		push_error("Time scale must be a finite number, got: %s" % scale)
+		return
+	if scale < 0.0:
+		push_error("Time scale must not be negative, got: %s" % scale)
+		return
+
 	Engine.time_scale = scale
+	_sync_state()
 	print("Time scale set to: ", scale)
 
 func log_memory():
@@ -81,16 +95,29 @@ func log_example_message():
 	push_error("This is an error message (push_error())")
 
 func toggle_pause():
-	get_tree().paused = !get_tree().paused
-	print("Game pause state: ", "Paused" if get_tree().paused else "Unpaused")
+	if get_tree().paused:
+		unpause_game()
+	else:
+		pause_game()
 
 func pause_game():
 	get_tree().paused = true
+	_sync_state()
 	print("Game paused")
 
 func unpause_game():
 	get_tree().paused = false
+	# Engine.time_scale is intentionally not touched here. Pausing only freezes
+	# the scene tree, so unpausing must never overwrite a time scale the user
+	# selected before or during the pause.
+	_sync_state()
 	print("Game unpaused")
+
+# Publishes paused / time scale to the WebToolPlugins info panel so both are
+# observable from the page overlay.
+func _sync_state() -> void:
+	WebToolPlugins.set_pause_state(get_tree().paused)
+	WebToolPlugins.set_time_scale(Engine.time_scale)
 
 func quit_game():
 	print("Quitting application...")

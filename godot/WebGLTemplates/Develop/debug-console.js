@@ -71,7 +71,11 @@ function initializeDebugConsole() {
 }
 
 function runCommand(...command) {
-  godotFunctions.runCommand(...command);
+  if (!godotFunctions || typeof godotFunctions.runCommand !== 'function') {
+    console.error('Godot command bridge is not available.');
+    return undefined;
+  }
+  return godotFunctions.runCommand(...command);
 }
 
 function addDebugConsoleTopBar(debugConsole) {

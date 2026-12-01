@@ -120,6 +120,7 @@
     </div>
   </div>
   <script src="$GODOT_URL"></script>
+  <script src="./web-tool-plugins.js"></script>
   <script>
 
     var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
@@ -142,6 +143,9 @@
     engine.startGame({ canvas: canvas, onProgress: onProgress })
       .then(() => {
         console.log('Engine has started!');
+        if (window.WebToolPlugins) {
+          window.WebToolPlugins._AddTimeTrackingEvent('Start');
+        }
         loadingContainer.classList.add("finished");
       })
       .catch(error => {

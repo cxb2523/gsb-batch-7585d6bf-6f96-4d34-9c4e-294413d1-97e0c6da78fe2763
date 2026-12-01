@@ -3,14 +3,46 @@ extends Node
 # Make this a singleton by adding it to Project Settings -> Autoload
 # with the name "WebToolPlugins", using a class_name does not work for WebGL
 
-# The js counterpart (web-tool-plugins.js) is only included in the Develop template
+# The js counterpart (web-tool-plugins.js) is included in both the Develop and
+# the Release template, so pause / time scale state can always be observed in
+# the info panel.
 var _has_js_plugins := false
+var _web_initialized := false
+
+var _pause_state := false
+var _time_scale := 1.0
 
 func _ready():
-	# Allow browser shortcuts like F12, Ctrl+R, etc.
-	if OS.get_name() == "Web":
-		_has_js_plugins = JavaScriptBridge.eval("typeof WebToolPlugins !== 'undefined'", true)
-		JavaScriptBridge.eval("""
+	if _web_initialized:
+		return
+	if OS.get_name() != "Web":
+		return
+	_web_initialized = true
+
+	_has_js_plugins = bool(JavaScriptBridge.eval("typeof WebToolPlugins !== 'undefined'", true))
+	if not _has_js_plugins:
+		return
+
+	_install_browser_shortcuts()
+
+func _exit_tree():
+	if OS.get_name() != "Web":
+		return
+	if _has_js_plugins:
+		JavaScriptBridge.eval("WebToolPlugins._Dispose();", true)
+	_web_initialized = false
+	_has_js_plugins = false
+
+# Allow browser shortcuts like F12, Ctrl+R, etc.
+# The JS side guards against duplicate listener registration.
+func _install_browser_shortcuts() -> void:
+	JavaScriptBridge.eval("""
+		(function() {
+			if (window.__godotBrowserShortcutsInstalled) {
+				return;
+			}
+			window.__godotBrowserShortcutsInstalled = true;
+
 			function isBrowserShortcut(e) {
 				return (
 					e.key === 'F12' || // Open DevTools
@@ -37,13 +69,15 @@ func _ready():
 				);
 			}
 
-			document.addEventListener('keydown', function(e) {
+			window.__godotBrowserShortcutHandler = function(e) {
 				if (isBrowserShortcut(e)) {
 					e.stopPropagation();
 					return true;  // Allow the default browser behavior
 				}
-			}, true);
-		""")
+			};
+			document.addEventListener('keydown', window.__godotBrowserShortcutHandler, true);
+		})();
+	""", true)
 
 func show_info_panel() -> void:
 	if OS.get_name() != "Web":
@@ -51,7 +85,7 @@ func show_info_panel() -> void:
 		return
 	if not _has_js_plugins:
 		return
-	JavaScriptBridge.eval("WebToolPlugins._SetInfoPanelVisible(true);")
+	JavaScriptBridge.eval("WebToolPlugins._SetInfoPanelVisible(true);", true)
 
 func hide_info_panel() -> void:
 	if OS.get_name() != "Web":
@@ -59,7 +93,7 @@ func hide_info_panel() -> void:
 		return
 	if not _has_js_plugins:
 		return
-	JavaScriptBridge.eval("WebToolPlugins._SetInfoPanelVisible(false);")
+	JavaScriptBridge.eval("WebToolPlugins._SetInfoPanelVisible(false);", true)
 
 func set_variable(variable_name: String, variable_value: String) -> void:
 	if OS.get_name() != "Web":
@@ -67,7 +101,32 @@ func set_variable(variable_name: String, variable_value: String) -> void:
 		return
 	if not _has_js_plugins:
 		return
-	JavaScriptBridge.eval("WebToolPlugins._SetStringVariable('%s', '%s');" % [variable_name, variable_value])
+	JavaScriptBridge.eval("WebToolPlugins._SetStringVariable(%s, %s);" % [_js_string(variable_name), _js_string(variable_value)], true)
+
+# Syncs the observable pause state to the info panel.
+func set_pause_state(paused: bool) -> void:
+	_pause_state = paused
+	if OS.get_name() != "Web":
+		return
+	if not _has_js_plugins:
+		return
+	JavaScriptBridge.eval("WebToolPlugins._SetPauseState(%s);" % ("true" if paused else "false"), true)
+
+# Syncs the observable time scale to the info panel.
+# The passed value is left untouched, so unpausing cannot clobber a user scale.
+func set_time_scale(scale: float) -> void:
+	_time_scale = scale
+	if OS.get_name() != "Web":
+		return
+	if not _has_js_plugins:
+		return
+	JavaScriptBridge.eval("WebToolPlugins._SetTimeScale(%s);" % String.num(scale), true)
+
+func get_pause_state() -> bool:
+	return _pause_state
+
+func get_time_scale() -> float:
+	return _time_scale
 
 func add_time_tracking_event(event_name: String) -> void:
 	if OS.get_name() != "Web":
@@ -75,7 +134,7 @@ func add_time_tracking_event(event_name: String) -> void:
 		return
 	if not _has_js_plugins:
 		return
-	JavaScriptBridge.eval("WebToolPlugins._AddTimeTrackingEvent('%s');" % event_name)
+	JavaScriptBridge.eval("WebToolPlugins._AddTimeTrackingEvent(%s);" % _js_string(event_name), true)
 
 func add_fps_tracking_event(fps: float) -> void:
 	if OS.get_name() != "Web":
@@ -83,4 +142,8 @@ func add_fps_tracking_event(fps: float) -> void:
 		return
 	if not _has_js_plugins:
 		return
-	JavaScriptBridge.eval("WebToolPlugins._AddFpsTrackingEvent(%f);" % fps)
+	JavaScriptBridge.eval("WebToolPlugins._AddFpsTrackingEvent(%f);" % fps, true)
+
+# Safely embeds a GDScript string into a JavaScript snippet.
+func _js_string(value: String) -> String:
+	return JSON.stringify(value)
