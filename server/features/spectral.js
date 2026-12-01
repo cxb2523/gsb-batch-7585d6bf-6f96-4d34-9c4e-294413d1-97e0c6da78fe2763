@@ -89,6 +89,44 @@ export async function register({ api, json, wrap, store, mcpTools, actorOf }) {
   const printDir = (pid) => path.join(store.projectDir(pid), 'noiseprints');
   const printFile = (pid, aid) => path.join(printDir(pid), `${aid}.json`);
 
+  // ── noise prints on a derivation chain ─────────────────────────────────
+  // A spectral edit / denoise derives a new asset whose derivedFrom points at
+  // its source, so the assets form trees. A noise print is a chain-wide
+  // resource: learning on any asset replaces every print file already present
+  // in its whole derivation tree (ancestors and descendants), and deleting
+  // removes them all. Reads keep walking derivedFrom toward the root and use
+  // the first file they meet — the nearest print to the target asset.
+  function chainAssetIds(assets, aid) {
+    const parentOf = new Map(assets.map((a) => [a.id, a.derivedFrom || null]));
+    const childrenOf = new Map();
+    for (const a of assets) { if (a.derivedFrom) { const kids = childrenOf.get(a.derivedFrom) || []; kids.push(a.id); childrenOf.set(a.derivedFrom, kids); } }
+    const root = (id) => { let r = id, p = parentOf.get(id), hops = 0; while (p && hops < 64) { r = p; p = parentOf.get(p); hops++; } return r; };
+    const out = new Set([root(aid)]);
+    const walk = (id) => { for (const kid of childrenOf.get(id) || []) { if (!out.has(kid)) { out.add(kid); walk(kid); } } };
+    walk(root(aid));
+    return out;
+  }
+
+  // Read-modify-write of a project's noise-print files is serialized, so two
+  // concurrent learn/delete requests on the same chain can never interleave
+  // their file operations: the final state always matches one serial order,
+  // with no half-updated print files left behind.
+  const printLocks = new Map();
+  const withPrintLock = (pid, fn) => {
+    const run = (printLocks.get(pid) || Promise.resolve()).then(fn, fn);
+    printLocks.set(pid, run.catch(() => {}));
+    return run;
+  };
+
+  // Atomic publish: a concurrent reader either sees the old file or the new
+  // one, never a half-written JSON document.
+  async function writePrintAtomic(pid, aid, profile) {
+    await fs.mkdir(printDir(pid), { recursive: true });
+    const f = printFile(pid, aid), tmp = `${f}.${newId('tmp')}`;
+    await fs.writeFile(tmp, JSON.stringify(profile));
+    await fs.rename(tmp, f);
+  }
+
   // Noise print stored on the asset or (following derivedFrom) on the asset it was made from.
   async function loadPrint(pid, aid) {
     const assets = store.get(pid).assets;
@@ -224,16 +262,45 @@ export async function register({ api, json, wrap, store, mcpTools, actorOf }) {
     };
   }
 
-  async function learnPrint(pid, aid, body, actor) {
+  // Core learning. Heavy DSP runs first (without any lock); the chain-wide
+  // file fan-out is serialized via withPrintLock.
+  async function learnPrintNow(pid, aid, body, actor) {
     validate({ type: 'object', properties: PRINT_PROPS, required: ['start', 'end'], additionalProperties: false }, body, 'body');
     const asset = findAsset(pid, aid);
     const end = Math.min(body.end, asset.duration);
     if (!(end > body.start)) throw new OpError(`end must be greater than start (asset is ${asset.duration} s long)`, 'invalid_args', 400);
+    // DSP outside the lock so a busy worker pool can never deadlock against a
+    // job waiting for the lock.
     const profile = await runJob({ op: 'learn', src: store.assetPath(pid, aid), start: body.start, end });
-    profile.assetId = aid; profile.createdAt = new Date().toISOString(); profile.createdBy = actor;
-    await fs.mkdir(printDir(pid), { recursive: true });
-    await fs.writeFile(printFile(pid, aid), JSON.stringify(profile));
-    return { noisePrint: { assetId: aid, storedOn: aid, createdAt: profile.createdAt, createdBy: actor, ...describeProfile(profile) } };
+    return withPrintLock(pid, async () => {
+      profile.assetId = aid; profile.createdAt = new Date().toISOString(); profile.createdBy = actor;
+      // Every print already on this derivation chain is superseded by this one:
+      // overwrite the existing files in place so derived assets that resolve a
+      // print through derivedFrom pick up the new profile, and publish the new
+      // print on the learned asset. No stale copy can survive on the chain.
+      const chain = chainAssetIds(store.get(pid).assets, aid);
+      let files;
+      try { files = await fs.readdir(printDir(pid)); } catch { files = []; }
+      const existing = files.filter((f) => f.endsWith('.json') && chain.has(f.slice(0, -5)));
+      await Promise.all(existing.map((f) => writePrintAtomic(pid, f.slice(0, -5), profile)));
+      if (!existing.includes(`${aid}.json`)) await writePrintAtomic(pid, aid, profile);
+      return { noisePrint: { assetId: aid, storedOn: aid, createdAt: profile.createdAt, createdBy: actor, ...describeProfile(profile) } };
+    });
+  }
+
+  // Standalone learn: DSP first, then the locked publish.
+  const learnPrint = (pid, aid, body, actor) => learnPrintNow(pid, aid, body, actor);
+
+  // Remove every print file on the asset's whole derivation chain.
+  async function deletePrint(pid, aid) {
+    findAsset(pid, aid);
+    await withPrintLock(pid, async () => {
+      const chain = chainAssetIds(store.get(pid).assets, aid);
+      let files;
+      try { files = await fs.readdir(printDir(pid)); } catch { return; }
+      await Promise.all(files.filter((f) => f.endsWith('.json') && chain.has(f.slice(0, -5)))
+        .map((f) => fs.rm(path.join(printDir(pid), f), { force: true })));
+    });
   }
 
   async function getPrint(pid, aid) {
@@ -248,9 +315,10 @@ export async function register({ api, json, wrap, store, mcpTools, actorOf }) {
     validate({ type: 'object', properties: DENOISE_PROPS, additionalProperties: false }, body, 'body');
     const asset = findAsset(pid, aid);
     if ((body.start === undefined) !== (body.end === undefined)) throw new OpError('Give both start and end of the noise-only stretch, or neither', 'invalid_args', 400);
+    const profileFrom = body.profileFrom ? findAsset(pid, body.profileFrom).id : aid;
     let learned;
-    if (body.start !== undefined) learned = (await learnPrint(pid, body.profileFrom || aid, { start: body.start, end: body.end }, actor)).noisePrint;
-    const found = await loadPrint(pid, body.profileFrom ? findAsset(pid, body.profileFrom).id : aid);
+    if (body.start !== undefined) learned = (await learnPrintNow(pid, profileFrom, { start: body.start, end: body.end }, actor)).noisePrint;
+    const found = await loadPrint(pid, profileFrom);
     if (!found) throw new OpError('No noise print yet. Learn one first (POST …/noiseprint {start,end} on a noise-only stretch), or pass start/end here.', 'no_noiseprint', 409);
     const params = { reductionDb: body.reductionDb ?? 18, sensitivity: body.sensitivity ?? 5, smoothing: body.smoothing ?? 0.5 };
     const label = `Noise reduction −${params.reductionDb} dB on “${asset.name}”`;
@@ -292,8 +360,7 @@ export async function register({ api, json, wrap, store, mcpTools, actorOf }) {
     res.status(201).json(await learnPrint(req.params.id, req.params.aid, req.body || {}, actorOf(req)));
   }));
   api.delete('/projects/:id/assets/:aid/noiseprint', wrap(async (req, res) => {
-    findAsset(req.params.id, req.params.aid);
-    await fs.rm(printFile(req.params.id, req.params.aid), { force: true });
+    await deletePrint(req.params.id, req.params.aid);
     res.status(204).end();
   }));
   api.post('/projects/:id/assets/:aid/denoise-print', json, wrap(async (req, res) => {
