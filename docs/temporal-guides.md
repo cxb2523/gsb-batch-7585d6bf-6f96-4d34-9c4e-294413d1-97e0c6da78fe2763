@@ -80,7 +80,9 @@ Rules a consumer must follow:
 - **Undocumented channels are reserved** (for example `dilatedMotion.zw`). Spare
   channels get repurposed: `lockStatus.a` became the resolved alpha.
 - **`configure()` reallocates every guide.** Re-read after a resize or path change. The
-  textures belong to the upscaler, and `dispose()` releases them.
+  textures belong to the upscaler, and `dispose()` releases them (idempotently — a second
+  `dispose()` is a no-op, and a later `configure()` rebuilds the instance). Every dispatch
+  throws after `dispose()` until that reconfigure.
 - `shadingChange` is only written while `settings.detectShadingChanges` is on, because
   the detector pass isn't dispatched otherwise. Its first frame after turning on (a late
   pipeline compile, or the setting re-enabled) reads 0 everywhere: the detector spends
@@ -164,8 +166,18 @@ upscaler.dispatchUpscale({ color: beautyColor, deltaTime }, camera); // + reacti
   `dispatchUpscale()` without a preceding `dispatchGuides()` throws too.
 - Frame-end bookkeeping (ping-pong flips, the history reset) happens once per frame: in
   `dispatch()`, in `dispatchUpscale()`, or, on the `guides` path, in `dispatchGuides()`.
+- **A split frame left unfinished is discarded, never half-closed.** If `configure()`,
+  `resetHistory()` or `dispose()` runs while `guidesPending` is true, the early stage's
+  writes stay in the current ping-pong halves but no history/depth index flips, the
+  scatter cursor and the reset verdict roll back, and `guidesPending` clears. The next
+  frame starts clean and cannot treat the half frame as previous-frame history. See
+  [engine-contract.md → Interrupted split frames](engine-contract.md#interrupted-split-frames).
+- The `reset` verdict is frozen at `dispatchGuides()` and reused by `dispatchUpscale()`,
+  so pass `reset` (and `resetTexture`) at the guides stage; repeating it on the late stage
+  neither loses nor re-triggers the reset.
 - `upscaler.gpuTimings` reports both submits together: the early stage's timings are held
-  until `dispatchUpscale()`'s submit reads back, so the map never shows half a frame.
+  until `dispatchUpscale()`'s submit reads back, so the map never shows half a frame. An
+  interrupted frame's half-frame timings are cleared with it.
 
 ## Guides-only path
 

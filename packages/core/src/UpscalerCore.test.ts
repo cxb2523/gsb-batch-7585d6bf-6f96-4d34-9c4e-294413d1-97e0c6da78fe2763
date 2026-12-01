@@ -17,18 +17,31 @@ function mockDevice() {
     const passes: Array<{ label?: string; dispatches: number[][] }> = [];
     // The label of each writeBuffer target, parallel to `writes`.
     const writeTargets: Array<string | undefined> = [];
-    const resource = (descriptor: { size?: number; label?: string } = {}) => ({
-        label: descriptor.label,
-        width: 16,
-        height: 16,
-        sampleCount: 1,
-        format: 'rgba16float',
-        getBindGroupLayout: () => ({}),
-        createView: () => ({}),
-        getMappedRange: () => new ArrayBuffer(descriptor.size ?? 4),
-        unmap: () => {},
-        destroy: vi.fn(),
-    });
+    // Every GPU resource the mock handed out, so a test can assert disposal.
+    // 'object' covers the GC-managed WebGPU types (samplers, pipelines,
+    // layouts, bind groups, shader modules) that have no destroy() method.
+    const created: Array<{
+        kind: 'texture' | 'buffer' | 'object';
+        label?: string;
+        destroy: ReturnType<typeof vi.fn>;
+    }> = [];
+    const resource = (kind: 'texture' | 'buffer' | 'object', descriptor: { size?: number; label?: string } = {}) => {
+        const res = {
+            label: descriptor.label,
+            width: 16,
+            height: 16,
+            sampleCount: 1,
+            format: 'rgba16float',
+            getBindGroupLayout: () => ({}),
+            createView: () => ({}),
+            getMappedRange: () => new ArrayBuffer(descriptor.size ?? 4),
+            unmap: () => {},
+            destroy: vi.fn(),
+        };
+        created.push({ kind, label: descriptor.label, destroy: res.destroy });
+        return res;
+    };
+    const layoutResource = (descriptor: { label?: string } = {}) => resource('object', descriptor);
     const encoder = {
         beginComputePass: (descriptor: { label?: string } = {}) => {
             const pass = { label: descriptor.label, dispatches: [] as number[][] };
@@ -48,9 +61,9 @@ function mockDevice() {
         // scopes; its pipelines go through createComputePipelineAsync.
         pushErrorScope: vi.fn(),
         popErrorScope: vi.fn(async (): Promise<GPUError | null> => null),
-        createBindGroupLayout: resource,
-        createPipelineLayout: resource,
-        createComputePipeline: vi.fn(resource),
+        createBindGroupLayout: layoutResource,
+        createPipelineLayout: layoutResource,
+        createComputePipeline: vi.fn(layoutResource),
         queue: {
             writeBuffer: vi.fn((buffer: { label?: string }, _offset: number, data: ArrayBuffer) => {
                 writeTargets.push(buffer.label);
@@ -59,17 +72,17 @@ function mockDevice() {
             writeTexture: vi.fn(),
             submit: vi.fn(),
         },
-        createShaderModule: resource,
-        createComputePipelineAsync: vi.fn(async (descriptor: { label?: string } = {}) => resource(descriptor)),
-        createSampler: resource,
-        createBuffer: resource,
-        createTexture: vi.fn(resource),
-        createBindGroup: vi.fn(resource),
+        createShaderModule: layoutResource,
+        createComputePipelineAsync: vi.fn(async (descriptor: { label?: string } = {}) => layoutResource(descriptor)),
+        createSampler: layoutResource,
+        createBuffer: vi.fn((descriptor: { label?: string } = {}) => resource('buffer', descriptor)),
+        createTexture: vi.fn((descriptor: { label?: string } = {}) => resource('texture', descriptor ?? {})),
+        createBindGroup: vi.fn(layoutResource),
         createCommandEncoder: vi.fn(() => encoder),
     };
     return {
-        device, writes, writeTargets, encoder, passes,
-        gpu: (label: string) => resource({ label }) as unknown as GPUTexture,
+        device, writes, writeTargets, encoder, passes, created,
+        gpu: (label: string) => resource('texture', { label }) as unknown as GPUTexture,
     };
 }
 
@@ -698,5 +711,452 @@ describe('UpscalerCore without an engine', () => {
             core.beginFrame();
             expect(core.jitterPhase).toBe(0);
         });
+    });
+
+    //* Split-Frame Lifecycle — a split frame whose guides stage ran but whose
+    // upscale stage never did must be discarded, never presented as history.
+    describe('split frame interruption', () => {
+        const camera = { near: 0.1, far: 100, perspective: true };
+        const guides = (inputs: { depth: GPUTexture; velocity: GPUTexture }) => ({
+            depth: inputs.depth, velocity: inputs.velocity,
+        });
+
+        // Private frame bookkeeping, observable only through internal fields —
+        // the lifecycle guarantee is exactly what these indices encode.
+        interface CoreInternals {
+            _guidesPending: boolean;
+            _historyIndex: number;
+            _depthIndex: number;
+            _scatterIndex: number;
+            _frameIndex: number;
+            _pendingReset: boolean;
+            _frameResetRequested: boolean;
+            _frameResetSignal: GPUTexture | null;
+            _frameUndispatched: boolean;
+            _disposed: boolean;
+        }
+        const internals = (core: UpscalerCore) => core as unknown as CoreInternals;
+
+        async function fixture() {
+            const mock = mockDevice();
+            const core = new UpscalerCore({ device: mock.device as unknown as GPUDevice });
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2 });
+            await core.prepare();
+            const inputs = {
+                color: mock.gpu('color'), depth: mock.gpu('depth'), velocity: mock.gpu('velocity'),
+            };
+            return { ...mock, core, inputs };
+        }
+
+        // Completes two monolithic frames so every ping-pong half and the
+        // scatter buffers hold real state before the interruption.
+        async function warmed() {
+            const f = await fixture();
+            f.core.dispatch(f.inputs, camera);
+            f.core.dispatch(f.inputs, camera);
+            return f;
+        }
+
+        it('keeps history/depth indices fixed when a split frame is interrupted by configure()', async () => {
+            const { core, inputs } = await warmed();
+            const before = internals(core);
+            expect(before._historyIndex).toBe(0);
+            expect(before._depthIndex).toBe(0);
+            expect(before._frameIndex).toBe(2);
+
+            core.dispatchGuides(guides(inputs), camera);
+            const mid = internals(core);
+            expect(mid._guidesPending).toBe(true);
+            // The guides stage moved the scatter cursor but never the history/depth indices.
+            expect(mid._scatterIndex).toBe(1);
+            expect(mid._historyIndex).toBe(0);
+            expect(mid._depthIndex).toBe(0);
+
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2 });
+            await core.prepare();
+            const after = internals(core);
+            expect(after._guidesPending).toBe(false);
+            // configure() rebuilds the working set at index 0, and the half
+            // frame never flipped either ping-pong.
+            expect(after._historyIndex).toBe(0);
+            expect(after._depthIndex).toBe(0);
+            expect(after._scatterIndex).toBe(0);
+            expect(after._pendingReset).toBe(true);
+            expect(after._frameResetRequested).toBe(false);
+            expect(after._frameResetSignal).toBeNull();
+        });
+
+        it('keeps history/depth indices fixed when a split frame is interrupted by resetHistory()', async () => {
+            const { core, inputs } = await warmed();
+            const before = internals(core);
+            const historyBefore = before._historyIndex;
+            const depthBefore = before._depthIndex;
+            const scatterBefore = before._scatterIndex;
+
+            core.beginFrame();
+            core.dispatchGuides(guides(inputs), camera);
+            expect(internals(core)._guidesPending).toBe(true);
+
+            core.resetHistory();
+            const after = internals(core);
+            expect(after._guidesPending).toBe(false);
+            // No frame-end bookkeeping happened: the ping-pong halves and the
+            // scatter cursor are exactly where the last completed frame left them.
+            expect(after._historyIndex).toBe(historyBefore);
+            expect(after._depthIndex).toBe(depthBefore);
+            expect(after._scatterIndex).toBe(scatterBefore);
+            expect(after._pendingReset).toBe(true);
+            expect(after._frameResetRequested).toBe(false);
+            expect(after._frameResetSignal).toBeNull();
+        });
+
+        it('keeps history/depth indices fixed when a split frame is interrupted by dispose()', async () => {
+            const { core, inputs } = await warmed();
+            const historyBefore = internals(core)._historyIndex;
+            const depthBefore = internals(core)._depthIndex;
+
+            core.dispatchGuides(guides(inputs), camera);
+            expect(core.guidesPending).toBe(true);
+            core.dispose();
+            const after = internals(core);
+            expect(after._guidesPending).toBe(false);
+            expect(after._disposed).toBe(true);
+            expect(after._historyIndex).toBe(historyBefore);
+            expect(after._depthIndex).toBe(depthBefore);
+            expect(after._frameResetRequested).toBe(false);
+            expect(after._frameResetSignal).toBeNull();
+        });
+
+        it('continues with a clean monolithic dispatch after an interrupted split', async () => {
+            const { core, inputs, writes } = await warmed();
+            core.dispatchGuides(guides(inputs), camera);
+            core.resetHistory();
+
+            // The interrupted half frame must not be finishable or block dispatch.
+            expect(core.guidesPending).toBe(false);
+            expect(() => core.dispatchUpscale(inputs, camera)).toThrow(/dispatchGuides\(\) first/);
+            const frameAtReset = internals(core)._frameIndex;
+            core.dispatch(inputs, camera);
+            const after = internals(core);
+            // One whole frame advanced the bookkeeping exactly once.
+            expect(after._frameIndex).toBe(frameAtReset + 1);
+            expect(after._historyIndex).toBe(1);
+            expect(after._depthIndex).toBe(1);
+            expect(after._guidesPending).toBe(false);
+            // The reset from resetHistory() lands on this frame, then clears.
+            expect(lastFlags(writes) & FLAG_RESET).toBe(FLAG_RESET);
+            core.dispatch(inputs, camera);
+            expect(lastFlags(writes) & FLAG_RESET).toBe(0);
+        });
+
+        it('starts the next frame at phase 1 after an interrupted split followed by a reset', async () => {
+            const { core, inputs } = await warmed();
+            core.beginFrame();
+            const interruptedPhase = core.jitterPhase;
+            expect(interruptedPhase).toBeGreaterThan(0);
+            core.dispatchGuides(guides(inputs), camera);
+            // resetHistory() restarts the sequence; the abandoned half frame
+            // must not have consumed an additional phase beyond its own.
+            core.resetHistory();
+            core.beginFrame();
+            expect(core.jitterPhase).toBe(1);
+            core.dispatch(inputs, camera);
+            // The phase after a normal frame follows on from the restart, gapless.
+            core.beginFrame();
+            expect(core.jitterPhase).toBe(2);
+        });
+
+        it('reuses the interrupted phase across a configure() that keeps the same ratio', async () => {
+            const { core, inputs } = await warmed();
+            core.beginFrame();
+            core.dispatchGuides(guides(inputs), camera);
+            // configure() calls resetHistory() internally, so the sequence restarts;
+            // the undispatched frame still must not double-advance it.
+            core.configure({ displayWidth: 80, displayHeight: 40, customUpscaleRatio: 2 });
+            await core.prepare();
+            core.beginFrame();
+            expect(core.jitterPhase).toBe(1);
+            core.dispatch(inputs, camera);
+            core.beginFrame();
+            expect(core.jitterPhase).toBe(2);
+        });
+
+        it('keeps color-dependent flags on the late stage while reset stays on both', async () => {
+            const { core, inputs, gpu, writes } = await fixture();
+            const reactive = gpu('reactive');
+            const exposure = gpu('exposure');
+            const n = writes.length;
+
+            // The guides stage sees the reset; the color inputs only exist late.
+            core.dispatchGuides({ ...guides(inputs), reset: true }, camera);
+            const early = new Uint32Array(writes[n].buffer)[20];
+            expect(early & FLAG_RESET).toBe(FLAG_RESET);
+
+            core.dispatchUpscale({ ...inputs, reactive, exposureTexture: exposure }, camera);
+            const late = new Uint32Array(writes[n + 1].buffer)[20];
+            // Both the frozen reset and this stage's color flags land together.
+            expect(late & FLAG_RESET).toBe(FLAG_RESET);
+            // FLAG_REACTIVE (256) and FLAG_EXTERNAL_EXPOSURE (1024).
+            expect(late & 256).toBe(256);
+            expect(late & 1024).toBe(1024);
+            // The early stage never carried the late-only color flags.
+            expect(early & (256 | 1024)).toBe(0);
+        });
+
+        it('leaves the monolithic dispatch reset behavior unchanged', async () => {
+            const { core, inputs, writes } = await fixture();
+            // First frame: the standing first-frame reset fires exactly once.
+            core.dispatch(inputs, camera);
+            expect(lastFlags(writes) & FLAG_RESET).toBe(FLAG_RESET);
+            core.dispatch(inputs, camera);
+            expect(lastFlags(writes) & FLAG_RESET).toBe(0);
+            // An explicit one-frame reset fires that frame only.
+            core.dispatch({ ...inputs, reset: true }, camera);
+            expect(lastFlags(writes) & FLAG_RESET).toBe(FLAG_RESET);
+            core.dispatch(inputs, camera);
+            expect(lastFlags(writes) & FLAG_RESET).toBe(0);
+            // No split state lingers after monolithic frames.
+            const state = internals(core);
+            expect(state._guidesPending).toBe(false);
+            expect(state._frameResetRequested).toBe(false);
+        });
+
+        it('freezes the reset verdict at the guides stage so it is neither lost nor re-triggered', async () => {
+            const { core, inputs, writes } = await fixture();
+            const uploads = () => writes.length;
+
+            // `reset` only on the guides stage: the late stage must still see FLAG_RESET.
+            let n = uploads();
+            core.dispatchGuides({ ...guides(inputs), reset: true }, camera);
+            core.dispatchUpscale(inputs, camera);
+            const earlyFlags = new Uint32Array(writes[n].buffer)[20];
+            const lateFlags = new Uint32Array(writes[n + 1].buffer)[20];
+            expect(earlyFlags & FLAG_RESET).toBe(FLAG_RESET);
+            expect(lateFlags & FLAG_RESET).toBe(FLAG_RESET);
+            // Frame end consumed the reset: the next frame is clean.
+            core.dispatch(inputs, camera);
+            expect(lastFlags(writes) & FLAG_RESET).toBe(0);
+
+            // `reset` repeated on the late stage must not arm a second reset.
+            n = uploads();
+            core.dispatchGuides(guides(inputs), camera);
+            core.dispatchUpscale({ ...inputs, reset: true }, camera);
+            const lateOnly = new Uint32Array(writes[n + 1].buffer)[20];
+            expect(lateOnly & FLAG_RESET).toBe(0);
+            const state = internals(core);
+            expect(state._pendingReset).toBe(false);
+            expect(state._frameResetRequested).toBe(false);
+        });
+
+        it('keeps the reset verdict pending for exactly one completed split frame', async () => {
+            const { core, inputs } = await fixture();
+            core.dispatchGuides({ ...guides(inputs), reset: true }, camera);
+            const staged = internals(core);
+            expect(staged._guidesPending).toBe(true);
+            expect(staged._frameResetRequested).toBe(true);
+            // Interrupted: the verdict is dropped along with the half frame.
+            core.resetHistory();
+            expect(internals(core)._frameResetRequested).toBe(false);
+
+            core.dispatchGuides({ ...guides(inputs), reset: true }, camera);
+            expect(internals(core)._frameResetRequested).toBe(true);
+            core.dispatchUpscale(inputs, camera);
+            const done = internals(core);
+            expect(done._guidesPending).toBe(false);
+            expect(done._frameResetRequested).toBe(false);
+            expect(done._pendingReset).toBe(false);
+        });
+
+        it('reuses the guides-stage reset texture in the late stage unless overridden', async () => {
+            const { core, inputs, gpu } = await fixture();
+            const signal = gpu('cut-signal');
+            core.dispatchGuides({ ...guides(inputs), resetTexture: signal }, camera);
+            expect(internals(core)._frameResetSignal).toBe(signal);
+            core.dispatchUpscale(inputs, camera);
+            expect(internals(core)._frameResetSignal).toBeNull();
+
+            // A late-stage override is honored for the late passes only.
+            const other = gpu('other-signal');
+            core.dispatchGuides(guides(inputs), camera);
+            core.dispatchUpscale({ ...inputs, resetTexture: other }, camera);
+            expect(internals(core)._frameResetSignal).toBeNull();
+        });
+
+        it('discards a split frame encoded into a host encoder the same as a submitted one', async () => {
+            const { core, inputs, encoder } = await warmed();
+            core.encodeGuides(encoder as unknown as GPUCommandEncoder, guides(inputs), camera);
+            expect(core.guidesPending).toBe(true);
+            const scatterAtInterrupt = internals(core)._scatterIndex;
+            expect(scatterAtInterrupt).toBe(1);
+
+            core.resetHistory();
+            const state = internals(core);
+            expect(state._guidesPending).toBe(false);
+            expect(state._scatterIndex).toBe(0);
+            expect(state._frameResetRequested).toBe(false);
+            expect(state._frameResetSignal).toBeNull();
+            // A fresh monolithic frame completes normally on the same encoder.
+            core.encode(encoder as unknown as GPUCommandEncoder, inputs, camera);
+            expect(internals(core)._guidesPending).toBe(false);
+        });
+
+        it('consumes a guides-path reset without a late stage or a pending marker', async () => {
+            const mock = mockDevice();
+            const core = new UpscalerCore({ device: mock.device as unknown as GPUDevice });
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2, path: 'guides' });
+            await core.prepare();
+            const guideInputs = { depth: mock.gpu('depth'), velocity: mock.gpu('velocity') };
+
+            core.dispatchGuides({ ...guideInputs, reset: true }, camera);
+            const state = internals(core);
+            // The guides path ends its own frame: nothing stays pending.
+            expect(state._guidesPending).toBe(false);
+            expect(state._frameResetRequested).toBe(false);
+            expect(state._pendingReset).toBe(false);
+            // And it still flipped the depth index exactly once.
+            expect(state._depthIndex).toBe(1);
+            expect(lastFlags(mock.writes) & FLAG_RESET).toBe(FLAG_RESET);
+
+            // The next frame carries no reset.
+            core.dispatchGuides(guideInputs, camera);
+            expect(lastFlags(mock.writes) & FLAG_RESET).toBe(0);
+        });
+
+        it('treats a second interruption guard as a no-op once the frame is discarded', async () => {
+            const { core, inputs } = await warmed();
+            core.dispatchGuides(guides(inputs), camera);
+            const scatter = internals(core)._scatterIndex;
+            core.resetHistory();
+            // The pending split is already gone: resetHistory/configure again
+            // must not flip the scatter cursor a second time.
+            const afterFirst = internals(core)._scatterIndex;
+            core.resetHistory();
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2 });
+            const afterSecond = internals(core);
+            expect(afterSecond._scatterIndex).toBe(afterFirst);
+            expect(afterSecond._scatterIndex).toBe(1 - scatter);
+            expect(afterSecond._guidesPending).toBe(false);
+        });
+    });
+
+    //* Disposal — every allocated GPU resource must be released, repeatedly safely.
+    describe('dispose() resource lifecycle', () => {
+        const camera = { near: 0.1, far: 100, perspective: true };
+
+        // The resources one temporal configure allocates and dispose() must free.
+        const REQUIRED_LABELS = [
+            'upscale-output',
+            'upscale-exposure-0', 'upscale-exposure-1',
+            'upscale-reactive-dummy',
+            'upscale-dilated-depth-0', 'upscale-dilated-depth-1',
+            'upscale-dilated-motion', 'upscale-masks',
+            'upscale-history-0', 'upscale-history-1',
+            'upscale-locks-0', 'upscale-locks-1',
+            'upscale-reactive-gen', 'upscale-shading-signal',
+            'upscale-shading-luma-0', 'upscale-shading-luma-1',
+            'upscale-shading-memory-0', 'upscale-shading-memory-1',
+        ];
+
+        it('destroys every allocated texture and buffer, including guides and scatter state', async () => {
+            const mock = mockDevice();
+            const core = new UpscalerCore({ device: mock.device as unknown as GPUDevice });
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2 });
+            await core.prepare();
+            // Put every resource to work so lazy state is exercised.
+            const inputs = {
+                color: mock.gpu('color'), depth: mock.gpu('depth'), velocity: mock.gpu('velocity'),
+            };
+            core.dispatch(inputs, camera);
+
+            // Only textures and buffers own GPU memory with an explicit
+            // destroy(); samplers, pipelines, layouts and bind groups are
+            // GC-managed in WebGPU and have no destroy method. Caller-supplied
+            // inputs (color/depth/velocity) are never the core's to destroy.
+            const allocated = mock.created.filter((r) =>
+                (r.kind === 'texture' || r.kind === 'buffer') && r.label?.startsWith('upscale-'));
+            const labels = new Set(allocated.map((r) => r.label));
+            for (const label of REQUIRED_LABELS) expect(labels.has(label)).toBe(true);
+            // The two reconstructed-depth scatter buffers (storage, mapped at creation).
+            const scatter = allocated.filter((r) => r.label?.startsWith('upscale-reconstructed-depth-'));
+            expect(scatter).toHaveLength(2);
+            // The two per-stage constants UBOs.
+            const constants = allocated.filter((r) => r.label === 'upscale-constants-early' ||
+                r.label === 'upscale-constants-late');
+            expect(constants).toHaveLength(2);
+
+            core.dispose();
+            const leaked = allocated.filter((r) => !r.destroy.mock.calls.length);
+            expect(leaked.map((r) => r.label)).toEqual([]);
+        });
+
+        it('is safe to call repeatedly without a second destroy', async () => {
+            const mock = mockDevice();
+            const core = new UpscalerCore({ device: mock.device as unknown as GPUDevice });
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2 });
+            await core.prepare();
+            const allocated = mock.created.filter((r) =>
+                (r.kind === 'texture' || r.kind === 'buffer') && r.label?.startsWith('upscale-'));
+
+            core.dispose();
+            const callsAfterFirst = allocated.map((r) => r.destroy.mock.calls.length);
+            expect(callsAfterFirst.every((n) => n === 1)).toBe(true);
+            core.dispose();
+            core.dispose();
+            allocated.forEach((r, i) => expect(r.destroy).toHaveBeenCalledTimes(callsAfterFirst[i]));
+        });
+
+        it('makes dispatch and the guides bundle unavailable until reconfigured', async () => {
+            const mock = mockDevice();
+            const core = new UpscalerCore({ device: mock.device as unknown as GPUDevice });
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2 });
+            await core.prepare();
+            const inputs = {
+                color: mock.gpu('color'), depth: mock.gpu('depth'), velocity: mock.gpu('velocity'),
+            };
+            core.dispose();
+
+            expect(() => core.dispatch(inputs, camera)).toThrow(/disposed/);
+            expect(() => core.dispatchGuides({ depth: inputs.depth, velocity: inputs.velocity }, camera))
+                .toThrow(/disposed/);
+            expect(() => core.dispatchUpscale(inputs, camera)).toThrow(/disposed/);
+            expect(core.isReady).toBe(false);
+            expect(core.guidesPending).toBe(false);
+
+            // A later configure() revives the instance with a fresh resource set.
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2 });
+            await core.prepare();
+            expect(core.isReady).toBe(true);
+            core.dispatch(inputs, camera);
+            expect(internalsOf(core)._disposed).toBe(false);
+        });
+
+        it('releases the every-texel exposure resources and the bench reproject buffer', async () => {
+            const mock = mockDevice();
+            const core = new UpscalerCore({
+                device: mock.device as unknown as GPUDevice,
+                // A bench identity that allocates the camera-compensation uniform.
+                _crossFrameReconstruct: { shader: '/* no-op */', cameraCompensated: true },
+                _reprojectData: () => new Float32Array(8),
+            } as ConstructorParameters<typeof UpscalerCore>[0]);
+            core.configure({ displayWidth: 32, displayHeight: 16, customUpscaleRatio: 2 });
+            await core.prepare();
+            const inputs = {
+                color: mock.gpu('color'), depth: mock.gpu('depth'), velocity: mock.gpu('velocity'),
+            };
+            core.dispatch(inputs, camera);
+            const reproject = mock.created.find((r) => r.label === 'upscale-reproject');
+            expect(reproject).toBeDefined();
+
+            core.dispose();
+            expect(reproject!.destroy).toHaveBeenCalledTimes(1);
+            // No destroyable upscale-owned resource survived disposal.
+            const owned = mock.created.filter((r) => (r.kind === 'texture' || r.kind === 'buffer') &&
+                r.label?.startsWith('upscale-'));
+            expect(owned.every((r) => r.destroy.mock.calls.length > 0)).toBe(true);
+        });
+
+        function internalsOf(core: UpscalerCore) {
+            return core as unknown as { _disposed: boolean };
+        }
     });
 });

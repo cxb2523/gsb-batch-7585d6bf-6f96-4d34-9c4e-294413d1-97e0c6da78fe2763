@@ -185,6 +185,36 @@ driver:
 No call is needed to hold a frame: there is no `endFrame()` in the core, and the
 order of the camera restore and the dispatch doesn't matter.
 
+### Interrupted split frames
+
+A split frame that runs `dispatchGuides()` but never reaches `dispatchUpscale()`
+is a half frame, and the core never lets a half frame become history. If
+`configure()`, `resetHistory()` or `dispose()` intervenes while
+`guidesPending` is true, the in-flight frame is discarded:
+
+- the history and depth ping-pong indices do **not** flip — a frame-end flip
+  happens only in `dispatch()`, `dispatchUpscale()` or, on the `guides` path,
+  `dispatchGuides()` — so the next frame cannot read the half-written data as
+  its previous frame;
+- the reconstructed-depth scatter cursor is rolled back to the slot the last
+  *completed* frame's depth clip emptied, keeping the scatter/clear pairing
+  intact;
+- the guides stage's one-frame reset verdict and its captured `resetTexture`
+  are cleared, and the frame's jitter phase is treated as undispatched so the
+  next `beginFrame()` reuses it rather than skipping past it.
+
+The early stage's GPU work itself is harmless: it is confined to the current
+ping-pong halves, which `configure()` reallocates and the next completed frame
+overwrites in place. After an interruption `guidesPending` reads false, a
+stray `dispatchUpscale()` throws (`dispatchGuides() first`), and an ordinary
+monolithic `dispatch()` completes the next frame normally.
+
+The CPU-side `reset` verdict is frozen at the guides stage. The late stage
+reuses it, so a `reset` passed only to `dispatchGuides()` still reaches every
+pass, and passing `reset` again to `dispatchUpscale()` neither loses nor
+re-triggers it. The GPU `resetTexture` is captured the same way: the late
+stage reuses the guides-stage texture unless it is given its own.
+
 ## Motion
 
 `velocity.xy` is the screen-space motion of each pixel's surface since the previous

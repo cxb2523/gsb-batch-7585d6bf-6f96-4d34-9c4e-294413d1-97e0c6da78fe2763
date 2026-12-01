@@ -419,6 +419,15 @@ export class UpscalerCore<THandle = GPUTexture> {
     // A split frame is in flight: dispatchGuides() ran, dispatchUpscale()
     // hasn't. Guards against double-encoding the guides stage.
     private _guidesPending = false;
+    // The split frame's CPU-side reset verdict, frozen at the guides stage so
+    // the late stage writes the same FLAG_RESET without re-reading `reset`.
+    // Without it, a `reset` passed only to dispatchGuides() would be lost
+    // (the guides stage already cleared `_pendingReset`), and passing it again
+    // to dispatchUpscale() would re-arm a history reset that frame never drops.
+    private _frameResetRequested = false;
+    // dispose() ran; a disposed instance rejects every dispatch until a new
+    // configure() rebuilds its resources. Idempotent disposal state.
+    private _disposed = false;
 
     constructor(options: UpscalerCoreOptions<THandle>);
     constructor(options: UpscalerCoreInternalOptions<THandle>) {
@@ -519,6 +528,7 @@ export class UpscalerCore<THandle = GPUTexture> {
         }
         this._jitter = new JitterSequence(this._ratio);
         this._initialized = true;
+        this._disposed = false;
     }
 
     private _mandatoryPasses(): string[] {
@@ -650,6 +660,9 @@ export class UpscalerCore<THandle = GPUTexture> {
     }
 
     private _startDispatch(): void {
+        if (this._disposed) {
+            throw new Error('@pmndrs/upscaler: the upscaler was disposed — configure() it again before dispatching.');
+        }
         if (!this.isReady) {
             throw notReadyError(this, 'Upscaler', this._deviceLost ? 'device-lost' : 'preparing');
         }
@@ -686,6 +699,10 @@ export class UpscalerCore<THandle = GPUTexture> {
      */
     configure(config: UpscalerConfig): void {
         this._ensureResources();
+        // A split frame left half-encoded by this reconfigure never happened:
+        // its early stage must not flip the ping-pong indices or survive as a
+        // pending marker against the fresh texture set below.
+        this._discardPendingSplit();
 
         // A new pass graph: samples still in flight from the old one must not
         // land in gpuTimings after it.
@@ -890,10 +907,39 @@ export class UpscalerCore<THandle = GPUTexture> {
 
     /** Drops all temporal history on the next dispatch (camera cut etc.). */
     resetHistory(): void {
+        // An interrupted split frame is discarded rather than finished: its
+        // guides-stage writes stay in the current ping-pong halves, and the
+        // reset below defines the next frame's history anyway.
+        this._discardPendingSplit();
         this._pendingReset = true;
         this._jitter.reset();
         // The reset defines the sequence position; nothing left to roll back.
         this._frameUndispatched = false;
+    }
+
+    //* Split-Frame Lifecycle
+
+    // Rolls back a split frame whose early stage encoded but whose late stage
+    // never ran. The guides stage flipped `_scatterIndex` and armed the frame
+    // reset, but no history/depth index flip happened (those wait for frame
+    // end), so abandoning it means undoing the scatter flip and clearing the
+    // in-flight marker and its one-frame verdicts. The scatter buffers keep
+    // their invariant — the slot the next frame scatters into is the one the
+    // last *completed* frame's depth clip emptied — and the GPU work stays
+    // confined to the current halves (configure() reallocates them anyway).
+    private _discardPendingSplit(): void {
+        if (!this._guidesPending) return;
+        this._guidesPending = false;
+        this._frameResetRequested = false;
+        this._frameResetSignal = null;
+        this._scatterIndex = 1 - this._scatterIndex;
+        // The early submit's half-frame timings must not survive as the latest
+        // frame's profile (configure() resets again on its new pass graph).
+        this._timer?.reset();
+        // The guides stage consumed this frame's phase. A later beginFrame()
+        // must not advance a second time past it, so mark the frame as still
+        // open for the undispatched-frame rollback (issue #92).
+        this._frameUndispatched = true;
     }
 
     //* Frame Lifecycle
@@ -1003,6 +1049,7 @@ export class UpscalerCore<THandle = GPUTexture> {
     private _endFrame(): void {
         this._frameIndex++;
         this._pendingReset = false;
+        this._frameResetRequested = false;
         this._frameResetSignal = null;
         if (this._path === 'temporal') {
             this._historyIndex = 1 - this._historyIndex;
@@ -1065,6 +1112,11 @@ export class UpscalerCore<THandle = GPUTexture> {
             );
         }
         this._frameUndispatched = false;
+        // Freeze the frame's CPU reset verdict at the stage that owns the
+        // frame. The late constants reuse it so `reset` can't be lost (the
+        // stage's _endGuides clears `_pendingReset`) nor re-triggered by
+        // passing `reset` again to dispatchUpscale().
+        this._frameResetRequested = this._pendingReset || inputs.reset === true;
         this._writeConstants(this._constantsEarly, inputs, camera);
     }
 
@@ -1073,6 +1125,7 @@ export class UpscalerCore<THandle = GPUTexture> {
             // The frame ends here — there is no late stage.
             this._frameIndex++;
             this._pendingReset = false;
+            this._frameResetRequested = false;
             this._frameResetSignal = null;
             this._depthIndex = 1 - this._depthIndex;
         } else {
@@ -1115,6 +1168,9 @@ export class UpscalerCore<THandle = GPUTexture> {
     }
 
     private _stageUpscale(inputs: DispatchInputs, camera: FrameCamera): void {
+        if (this._disposed) {
+            throw new Error('@pmndrs/upscaler: the upscaler was disposed — configure() it again before dispatching.');
+        }
         if (!this.isReady) throw new Error("@pmndrs/upscaler: await init() (or prepare()) before dispatchUpscale().");
         if (this._path !== 'temporal') {
             throw new Error(
@@ -1131,8 +1187,9 @@ export class UpscalerCore<THandle = GPUTexture> {
         }
 
         // Staged from this call's inputs so color-dependent flags — reactive,
-        // external exposure — are right. Jitter and reset state are unchanged
-        // since the guides stage, so the two stage buffers stay coherent.
+        // external exposure — are right. Jitter and the reset verdict are
+        // frozen at the guides stage, so the two stage buffers stay coherent
+        // and `reset` is neither lost nor re-triggered by this call.
         this._writeConstants(this._constantsLate, inputs, camera);
     }
 
@@ -1140,23 +1197,46 @@ export class UpscalerCore<THandle = GPUTexture> {
         this._guidesPending = false;
         this._frameIndex++;
         this._pendingReset = false;
+        this._frameResetRequested = false;
         this._frameResetSignal = null;
         this._historyIndex = 1 - this._historyIndex;
         this._depthIndex = 1 - this._depthIndex;
     }
 
-    /** Releases every GPU resource the core allocated (never the device). */
+    /**
+     * Releases every GPU resource the core allocated (never the device): the
+     * published guide/output textures, the internal working textures, the
+     * reconstructed-depth scatter buffers, the per-texel exposure resources and
+     * the constants/timer buffers. An interrupted split frame is discarded
+     * first, so nothing keeps a half-written frame's state alive. Safe to call
+     * repeatedly — the second call is a no-op — and a later configure()
+     * rebuilds the instance from scratch.
+     */
     dispose(): void {
+        if (this._disposed) return;
+        this._disposed = true;
         this._generation++;
+        this._discardPendingSplit();
         this._passes.clear();
         this._requests.clear();
         this._failures.clear();
         this._shadingEncoded = false;
         this._debugActive = false;
+        this._shadingPrime = false;
+        this._shadingMemoryStale = false;
+        this._everyTexelFailed = false;
+        this._frameIndex = 0;
+        this._pendingReset = true;
+        this._historyIndex = 0;
+        this._depthIndex = 0;
+        this._scatterIndex = 0;
+        this._latestDepthWrite = 0;
+        this._latestHistoryWrite = 0;
         this._destroyTextures();
         this._constantsEarly?.dispose();
         this._constantsLate?.dispose();
         this._reprojectBuffer?.destroy();
+        this._reprojectBuffer = null;
         this._everyTexelExposure?.dispose();
         this._everyTexelExposure = null;
         this._everyTexelRequest = null;
@@ -1677,7 +1757,12 @@ export class UpscalerCore<THandle = GPUTexture> {
         // The input-space flag only matters to the final output pass (blit
         // or RCAS) — earlier passes ignore it, so it is staged once here.
         let flags = this._baseFlags(camera);
-        if (inputs.reset) {
+        // The guides stage freezes the frame's verdict; while its split frame
+        // is in flight the late stage reuses that verdict, so `reset` can't be
+        // lost (the guides stage's end already cleared `_pendingReset`) and a
+        // second `reset` on dispatchUpscale() can't re-arm a history reset.
+        const reset = this._guidesPending ? this._frameResetRequested : inputs.reset === true;
+        if (reset) {
             this._pendingReset = true;
             flags |= FLAG_RESET;
         }
@@ -1796,6 +1881,9 @@ export class UpscalerCore<THandle = GPUTexture> {
                     return buffer;
                 };
                 this._reconstructedDepth = [createEmpty(0), createEmpty(1)];
+                // Fresh empty buffers: start the scatter cursor at its initial
+                // position so the first frame's flip selects buffer 0.
+                this._scatterIndex = 0;
             }
             this._latestDepthWrite = this._depthIndex;
         }
@@ -1912,6 +2000,8 @@ export class UpscalerCore<THandle = GPUTexture> {
         };
         this._guides = null;
         this._guidesPending = false;
+        this._frameResetRequested = false;
+        this._frameResetSignal = null;
         this._history = null;
         this._locks = null;
         this._dilatedDepth = null;
