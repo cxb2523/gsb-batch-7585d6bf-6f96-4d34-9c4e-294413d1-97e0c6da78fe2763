@@ -633,12 +633,16 @@
     </div>
 
     <script>
-        // Initialize audio context when page loads
-        window.addEventListener('load', function() {
-            initializeVirtualPiano();
-        });
-
+        // The main script sits at the end of <body>, so every DOM element it
+        // needs already exists and initializeVirtualPiano() is called exactly
+        // once at the bottom of this block. The previous version also
+        // registered a window 'load' init and called the function directly,
+        // which initialized the whole app twice: duplicate event listeners
+        // and two competing playback states caused cross-session interference.
         function initializeVirtualPiano() {
+            if (window.__EZ_PIANO_INITIALIZED__) return;
+            window.__EZ_PIANO_INITIALIZED__ = true;
+
             // Audio context
             let audioContext = null;
             let masterGainNode = null;
@@ -676,16 +680,150 @@
             let isRecording = false;
             let recordedNotes = [];
             let recordStartTime = 0;
-            let songTimeouts = [];
-            let isSongPlaying = false;
-            
-            // Learn mode variables
+            let ignoreWrongKeys = true;
+
+            // ------------------------------------------------------------------
+            // Mutual-exclusion playback session manager
+            //
+            // At any moment at most one playback session is active:
+            //   { type: 'song' | 'learn' | 'recplay', songId?, timers: Set }
+            // Starting a new session fully tears down the previous one first:
+            // every timer is cleared, every still-ringing note is stopped,
+            // key highlights and learn indicators are removed, and the
+            // controls are reconciled. Stale timer callbacks check identity
+            // with the active session and no-op after cancellation.
+            // ------------------------------------------------------------------
+            let activeSession = null;
+            let sessionSeq = 0;
+            const uiTimers = new Set();
+
+            // Learn mode state (owned by the active 'learn' session)
             let isLearnModeActive = false;
             let currentLearnStep = 0;
             let currentLearnSong = null;
-            let correctKeyIndicators = {};
-            let ignoreWrongKeys = true;
-            let learnModeTimeout = null;
+
+            // Schedule a timer owned by a session; the callback only runs if
+            // the session is still the active one when the timer fires.
+            function sessionSetTimeout(session, callback, delay) {
+                const id = setTimeout(() => {
+                    session.timers.delete(id);
+                    if (activeSession !== session) return; // cancelled/replaced
+                    callback();
+                }, delay);
+                session.timers.add(id);
+                return id;
+            }
+
+            // Timers for short-lived UI feedback (display flashes, button
+            // pulses). Cleared whenever a session is torn down.
+            function uiSetTimeout(callback, delay) {
+                const id = setTimeout(() => {
+                    uiTimers.delete(id);
+                    callback();
+                }, delay);
+                uiTimers.add(id);
+                return id;
+            }
+
+            function clearUiTimers() {
+                uiTimers.forEach(id => clearTimeout(id));
+                uiTimers.clear();
+            }
+
+            // Immediately stop every sound tracked in either note collection
+            // and drop the references.
+            function stopAllActiveNotes() {
+                [userActiveNotes, songActiveNotes].forEach(collection => {
+                    Object.keys(collection).forEach(key => {
+                        const sounds = collection[key];
+                        if (Array.isArray(sounds)) {
+                            sounds.forEach(sound => {
+                                try {
+                                    if (sound && typeof sound.stop === 'function') {
+                                        sound.stop(0); // instant release
+                                    }
+                                } catch (e) { /* ignore cleanup errors */ }
+                            });
+                        }
+                        delete collection[key];
+                    });
+                });
+            }
+
+            // Remove every key highlight class (manual .active and song .playing).
+            function clearKeyHighlights() {
+                document.querySelectorAll('.piano-keys .key.active, .piano-keys .key.playing')
+                    .forEach(key => key.classList.remove('active', 'playing'));
+            }
+
+            // Remove every learn indicator dot from the keyboard.
+            function clearLearnIndicators() {
+                document.querySelectorAll('.key-indicator').forEach(indicator => indicator.remove());
+            }
+
+            // Put every control back into the canonical idle appearance.
+            // The REC button keeps its capture styling: recording is a
+            // capture mode, not one of the mutually exclusive sessions.
+            function applyIdleControls() {
+                playSongBtn.classList.remove('active', 'breathing-green');
+                playSongBtn.textContent = 'Play Song ▼';
+                playSongBtn.disabled = false;
+
+                playBtn.classList.remove('active', 'breathing-green');
+                playBtn.textContent = 'PLAY';
+                playBtn.disabled = false;
+
+                learnBtn.classList.remove('active');
+                learnBtn.textContent = 'Learn';
+                learnBtn.disabled = false;
+
+                recBtn.disabled = false;
+
+                nowPlayingLabel.classList.remove('visible');
+                nowPlayingLabel.textContent = 'Now Playing: Song Name';
+
+                display.style.backgroundColor = '';
+                display.textContent = 'C4';
+            }
+
+            // Complete teardown of the active session: timers, sounds,
+            // highlights, learn indicators and learn state. Does not change
+            // button text/disabled state — callers apply the UI they need via
+            // applyIdleControls() or their own session UI.
+            function teardownActiveSession() {
+                const session = activeSession;
+                if (session) {
+                    session.timers.forEach(id => clearTimeout(id));
+                    session.timers.clear();
+                    activeSession = null;
+                }
+                clearUiTimers();
+                stopAllActiveNotes();
+                clearKeyHighlights();
+                clearLearnIndicators();
+
+                // A cancelled learn session must never leave a null melody
+                // for later key presses to index.
+                isLearnModeActive = false;
+                currentLearnStep = 0;
+                currentLearnSong = null;
+            }
+
+            // Canonical Stop entry point (Stop button, ESC/Space, natural
+            // session completion): cancel the session and reconcile all UI.
+            function stopSession() {
+                teardownActiveSession();
+                applyIdleControls();
+            }
+
+            // Cancel whatever is running and create the next session.
+            function beginSession(type, meta = {}) {
+                teardownActiveSession();
+                sessionSeq += 1;
+                const session = { type, seq: sessionSeq, timers: new Set(), ...meta };
+                activeSession = session;
+                return session;
+            }
             
             // Initialize the audio context
             function initAudio() {
@@ -1241,96 +1379,81 @@
                 }
             }
             
+            // Route a physical/virtual key press through the active session.
+            // Shared by the document keydown listener and the key
+            // mousedown/touchstart handlers so all input paths behave alike.
+            function pressPianoKey(keyData, keyElement) {
+                initAudio();
+
+                if (isLearnModeActive && activeSession && activeSession.type === 'learn' && currentLearnSong) {
+                    const currentNote = currentLearnSong[currentLearnStep];
+
+                    if (currentNote && currentNote.key) {
+                        if (keyData === currentNote.key) {
+                            // Correct key for the current learn step
+                            playNote(keyData);
+                            markKeyAsCorrect(keyElement);
+
+                            // Advance after the green feedback flash
+                            const session = activeSession;
+                            sessionSetTimeout(session, () => {
+                                currentLearnStep += 1;
+                                showNextKeyIndicator(session);
+                            }, 300);
+                            return;
+                        }
+
+                        // Strict learn mode: wrong keys make no sound and do
+                        // not advance the step.
+                        if (ignoreWrongKeys) return;
+                    }
+                    // No actionable learn note (missing mapping) -> fall
+                    // through to normal free play.
+                }
+
+                // Normal free play
+                playNote(keyData);
+            }
+
             // Handle keyboard press with improved event handling
             function handleKeyDown(e) {
                 // Prevent repeat events when holding key
                 if (e.repeat) return;
-                
-                // Check if we're in learn mode and handle accordingly
-                if (isLearnModeActive && allKeys.includes(e.key)) {
-                    // Check if this is the correct key for the current step
-                    const currentNote = currentLearnSong[currentLearnStep];
-                    
-                    if (currentNote && currentNote.key) {
-                        // The key is already mapped correctly by the transpose function
-                        if (e.key === currentNote.key) {
-                            // Correct key!
-                            const keyElement = document.querySelector(`[data-key="${e.key}"]`);
-                            
-                            // Play the note
-                            playNote(e.key);
-                            
-                            // Mark this key as correct
-                            markKeyAsCorrect(keyElement);
-                            
-                            // Move to the next step with a slight delay
-                            learnModeTimeout = setTimeout(() => {
-                                currentLearnStep++;
-                                showNextKeyIndicator();
-                            }, 300); // Reduced from 800ms to 300ms for faster response
-                        } else if (ignoreWrongKeys) {
-                            // If we're ignoring wrong keys in learn mode, do nothing
-                            return;
-                        } else {
-                            // Wrong key, but we'll still play it for normal mode
-                            playNote(e.key);
-                        }
-                    } else {
-                        // No current note or missing key - just play normally
-                        playNote(e.key);
-                    }
-                } else if (allKeys.includes(e.key)) {
-                    // Normal mode - play any key
-                    playNote(e.key);
-                } else if (e.key === "Escape") {
-                    // Emergency stop with ESC key
+
+                // Emergency stop keys work in every mode and take precedence
+                // over piano mapping (Space is not a piano key).
+                if (e.key === "Escape" || e.key === " ") {
+                    e.preventDefault(); // stop page scroll / button activation
                     emergencyStop();
-                } else if (e.key === " ") {
-                    // Emergency stop with space bar for easy access
-                    emergencyStop();
-                    e.preventDefault(); // Prevent scrolling
+                    return;
                 }
+
+                if (!allKeys.includes(e.key)) return;
+
+                // Mapped keys include Enter (D5) and punctuation which are
+                // also button-activation keys; prevent the browser's default
+                // so a focused control (e.g. the Learn button) is not clicked
+                // a second time in addition to playing the note.
+                e.preventDefault();
+
+                const keyElement = document.querySelector(`.piano-keys .key[data-key="${e.key}"]`);
+                pressPianoKey(e.key, keyElement);
             }
             
-            // Emergency stop - completely reset the audio system
+            // Emergency stop - full session cancel plus an explicit volume
+            // restore. The old implementation ducked masterGain to 0 and never
+            // restored it, so later notes could stay silent; it also never
+            // stopped the tracked sound objects.
             function emergencyStop() {
                 console.log("🚨 EMERGENCY STOP TRIGGERED 🚨");
-                
-                // Save the current sustain state
-                const wasSustainOn = isSustainOn;
-                
-                // Immediately silence all output
-                if (masterGainNode) {
-                    masterGainNode.gain.value = 0;
+                stopSession();
+
+                // Ensure the master bus is at the slider's volume. Session
+                // teardown stops every voice directly, so no mute hack is
+                // needed, but this guards against any leftover gain state.
+                if (masterGainNode && volumeSlider) {
+                    masterGainNode.gain.value = parseFloat(volumeSlider.value) || 0.5;
                 }
-                
-                // Reset UI - remove all active/playing classes
-                document.querySelectorAll(".piano-keys .key.active, .piano-keys .key.playing").forEach(key => {
-                    key.classList.remove("active");
-                    key.classList.remove("playing");
-                });
-                
-                // Clear all timeouts
-                songTimeouts.forEach(timeout => clearTimeout(timeout));
-                songTimeouts = [];
-                
-                // Reset all state
-                isSongPlaying = false;
-                playSongBtn.classList.remove("active", "breathing-green");
-                playSongBtn.textContent = "Play Song ▼";
-                playBtn.classList.remove("active", "breathing-green");
-                playBtn.disabled = false;
-                
-                // Don't reset sustain state, restore it to what it was
-                isSustainOn = wasSustainOn;
-                sustainBtn.classList.toggle("active", isSustainOn);
-                sustainBtn.textContent = isSustainOn ? "Sustain ON" : "Sustain";
-                
-                // Hide the now playing label
-                nowPlayingLabel.classList.remove('visible');
-                
-                // Completely rebuild audio system
-                initAudio();
             }
             
             // Handle keyboard release
@@ -1340,251 +1463,172 @@
                 }
             }
             
-            // Stop all sounds - simplified for efficiency
+            // Stop button handler and the global console API: cancel the
+            // active playback session and return all controls to a consistent
+            // idle state. Sustain preference is intentionally preserved.
             function stopAllSounds() {
-                // Reset UI
-                document.querySelectorAll(".piano-keys .key.active, .piano-keys .key.playing").forEach(key => {
-                    key.classList.remove("active");
-                    key.classList.remove("playing");
-                });
-                
-                // Clear all timeouts
-                songTimeouts.forEach(timeout => clearTimeout(timeout));
-                songTimeouts = [];
-                
-                // Reset all state
-                isSongPlaying = false;
-                playSongBtn.classList.remove("active", "breathing-green");
-                playSongBtn.textContent = "Play Song ▼";
-                playBtn.classList.remove("active", "breathing-green");
-                playBtn.disabled = false;
-                
-                // Hide the now playing label
-                nowPlayingLabel.classList.remove('visible');
-                
-                // Direct approach: Force all notes to stop immediately
-                [userActiveNotes, songActiveNotes].forEach(collection => {
-                    Object.keys(collection).forEach(key => {
-                        const sounds = collection[key];
-                        if (sounds) {
-                            sounds.forEach(sound => {
-                                if (sound && typeof sound.stop === 'function') {
-                                    sound.stop(0); // Immediate stop
-                                }
-                            });
-                        }
-                        delete collection[key];
-                    });
-                });
-                
-                // We don't reset sustain anymore, leave it as is
-                // isSustainOn is preserved
-                
-                // If we still have issues with hanging notes, try a more drastic approach
-                if (masterGainNode) {
-                    // Temporary silence to ensure no sound is heard
-                    const currentValue = masterGainNode.gain.value;
-                    masterGainNode.gain.value = 0;
-                    
-                    // Restore after a short delay
-                    setTimeout(() => {
-                        if (masterGainNode) {
-                            masterGainNode.gain.value = currentValue;
-                        }
-                    }, 50);
-                }
-                
-                // If in learn mode, reset learn mode state
-                if (isLearnModeActive) {
-                    resetLearnMode();
-                }
+                stopSession();
             }
             
-            // Initialize Learn Mode
-            function initializeLearnMode() {
-                if (!currentSong || !songs[currentSong]) {
+            // Build the transposed melody for a learn session. Uses the exact
+            // same transposition pipeline as song playback so the highlighted
+            // keys always match what Play Song would play.
+            function buildLearnMelody(songId) {
+                const source = window.songs && window.songs[songId];
+                if (!source) return null;
+                return transposeMelodyToNewKeyboardRange([...source], songId);
+            }
+
+            // Start (or restart) the learn session for a song. Any currently
+            // running song/recplay/learn session is cancelled first.
+            function startLearnSession(songId) {
+                const targetSong = songId || currentSong;
+                const melody = buildLearnMelody(targetSong);
+                if (!melody) {
                     display.textContent = "Select a song first";
-                    setTimeout(() => {
-                        display.textContent = "C4";
-                    }, 2000);
+                    uiSetTimeout(() => { display.textContent = "C4"; }, 2000);
                     return false;
                 }
-                
-                // Reset state
+
+                const session = beginSession('learn', { songId: targetSong });
+                currentSong = targetSong;
+                isLearnModeActive = true;
+                currentLearnSong = melody;
                 currentLearnStep = 0;
-                
-                // Get the song data and APPLY THE SAME TRANSPOSITION as the play function
-                let originalSongData = [...songs[currentSong]]; // Make a copy
-                // Use the same transposition function as playSong() to ensure
-                // the keys match exactly between learn mode and play mode
-                currentLearnSong = transposeMelodyToNewKeyboardRange(originalSongData, currentSong);
-                
-                console.log("Learn mode initialized with transposed melody for:", currentSong);
-                console.log("First 5 notes:", currentLearnSong.slice(0, 5).map(n => n.note));
-                
-                // Clear any existing indicators
-                clearLearnModeIndicators();
-                
-                // Reset correct key indicators
-                correctKeyIndicators = {};
-                
+
+                // Learn-specific control state
+                learnBtn.classList.add('active');
+                learnBtn.textContent = "Exit Learn";
+                playSongBtn.classList.remove('active', 'breathing-green');
+                playSongBtn.textContent = "Play Song ▼";
+                playSongBtn.disabled = true;
+                playBtn.classList.remove('active', 'breathing-green');
+                playBtn.disabled = true;
+                recBtn.disabled = true;
+                nowPlayingLabel.classList.remove('visible');
+
+                console.log("Learn mode started for:", targetSong);
+                console.log("First 5 notes:", melody.slice(0, 5).map(n => n.note));
+
+                // Point at the first playable note of the new song
+                showNextKeyIndicator(session);
                 return true;
             }
-            
+
+            // Exit learn mode back to the consistent idle state.
+            function exitLearnSession() {
+                stopSession();
+            }
+
             // Clear all learn mode indicators
             function clearLearnModeIndicators() {
-                document.querySelectorAll('.key-indicator').forEach(indicator => {
-                    indicator.remove();
-                });
+                clearLearnIndicators();
             }
-            
-            // Reset Learn Mode completely
-            function resetLearnMode() {
-                clearLearnModeIndicators();
-                correctKeyIndicators = {};
-                currentLearnStep = 0;
-                currentLearnSong = null;
-                
-                if (learnModeTimeout) {
-                    clearTimeout(learnModeTimeout);
-                    learnModeTimeout = null;
-                }
-            }
-            
-            // Show indicator for the next key to press
-            function showNextKeyIndicator() {
-                // Clear any existing indicators, not just "next key" indicators
-                clearLearnModeIndicators();
-                
-                // If we've reached the end of the song
-                if (currentLearnStep >= currentLearnSong.length) {
-                    display.textContent = "Song complete!";
-                    
-                    // Flash the display green
-                    display.style.backgroundColor = "#22AA22";
-                    setTimeout(() => {
-                        display.style.backgroundColor = "#1E1E1E";
-                        display.textContent = "C4";
-                    }, 2000);
-                    
-                    // Turn off learn mode
-                    toggleLearnMode();
-                    return;
-                }
-                
+
+            // Show indicator for the next key to press for the given session
+            function showNextKeyIndicator(session) {
+                // Stale call (e.g. an advance timer from a previous learn song)
+                if (!session || activeSession !== session) return;
+
+                // Clear any existing indicators, not just "next key" ones
+                clearLearnIndicators();
+
+                if (!currentLearnSong) return;
+
                 // Skip rest/pause notes
-                while (currentLearnStep < currentLearnSong.length && 
-                      (currentLearnSong[currentLearnStep].note === 'rest' || 
-                       currentLearnSong[currentLearnStep].note === 'pause')) {
+                while (currentLearnStep < currentLearnSong.length &&
+                       (currentLearnSong[currentLearnStep].note === 'rest' ||
+                        currentLearnSong[currentLearnStep].note === 'pause')) {
                     currentLearnStep++;
                 }
-                
-                // Check if we've reached the end after skipping rests
+
+                // Reached the end of the song
                 if (currentLearnStep >= currentLearnSong.length) {
-                    display.textContent = "Song complete!";
-                    
-                    // Flash the display green
-                    display.style.backgroundColor = "#22AA22";
-                    setTimeout(() => {
-                        display.style.backgroundColor = "#1E1E1E";
-                        display.textContent = "C4";
-                    }, 2000);
-                    
-                    // Turn off learn mode
-                    toggleLearnMode();
+                    completeLearnSession(session);
                     return;
                 }
-                
+
                 // Get the current note to learn
                 const currentNote = currentLearnSong[currentLearnStep];
-                
-                // The key should already be mapped correctly by the transpose function
+
+                // The key should already be mapped correctly by transposition
                 const keyToPress = currentNote.key;
-                
+
                 // If for some reason the key is still missing, skip this note
                 if (!keyToPress) {
                     console.warn(`Missing key for note: ${currentNote.note} at step ${currentLearnStep}`);
                     currentLearnStep++;
-                    showNextKeyIndicator(); // Skip this step
+                    showNextKeyIndicator(session); // Skip this step
                     return;
                 }
-                
+
                 // Find the DOM element for this key
                 const keyElement = document.querySelector(`.piano-keys .key[data-key="${keyToPress}"]`);
                 if (!keyElement) {
                     console.warn(`Cannot find key element for key: ${keyToPress} (note: ${currentNote.note})`);
                     currentLearnStep++;
-                    showNextKeyIndicator(); // Skip this step
+                    showNextKeyIndicator(session); // Skip this step
                     return;
                 }
-                
+
                 // Display the note name
-                display.textContent = `Play: ${currentNote.note.toUpperCase()}`;
-                
-                // Check if we already have an indicator for this key
+                display.textContent = `Play: ${String(currentNote.note).toUpperCase()}`;
+
+                // Reuse an existing indicator or create one
                 let indicator = keyElement.querySelector('.key-indicator');
                 if (!indicator) {
-                    // Create a new indicator
                     indicator = document.createElement('div');
                     indicator.className = 'key-indicator';
                     keyElement.appendChild(indicator);
                 }
-                
-                // Apply "next key" styling
-                indicator.classList.add('next-key-indicator');
+                indicator.className = 'key-indicator next-key-indicator';
             }
-            
-            // Mark a key as correctly pressed
+
+            // Learn song finished: tear the session down to idle while keeping
+            // the "Song complete!" feedback on screen briefly.
+            function completeLearnSession(session) {
+                console.log(`Learn song complete: ${session.songId}`);
+                teardownActiveSession();
+                applyIdleControls();
+
+                display.textContent = "Song complete!";
+                display.style.backgroundColor = "#22AA22";
+                uiSetTimeout(() => {
+                    display.style.backgroundColor = '';
+                    display.textContent = "C4";
+                }, 2000);
+            }
+
+            // Mark a key as correctly pressed (yellow -> green flash)
             function markKeyAsCorrect(keyElement) {
                 // Find the indicator for this key
                 let indicator = keyElement.querySelector('.key-indicator');
                 if (!indicator) return;
-                
+
                 // Change from yellow to green
                 indicator.classList.remove('next-key-indicator');
                 indicator.classList.add('correct-key-indicator');
-                
-                // Make the green indicator temporary - remove it after a delay
-                setTimeout(() => {
-                    if (indicator && indicator.parentNode) {
-                        indicator.remove();
-                    }
-                }, 300); // Reduced from 800ms to 300ms for faster feedback
+
+                // Remove the green indicator after the feedback delay. The
+                // removal is session-tracked so cancelling learn (or switching
+                // songs) clears it immediately via teardown instead.
+                const session = activeSession;
+                const remove = () => {
+                    if (indicator && indicator.parentNode) indicator.remove();
+                };
+                if (session) {
+                    sessionSetTimeout(session, remove, 300);
+                } else {
+                    setTimeout(remove, 300);
+                }
             }
-            
+
             // Toggle Learn Mode
             function toggleLearnMode() {
-                isLearnModeActive = !isLearnModeActive;
-                learnBtn.classList.toggle('active', isLearnModeActive);
-                
-                if (isLearnModeActive) {
-                    // Stop any playing song
-                    stopAllSounds();
-                    
-                    // Initialize learn mode
-                    if (initializeLearnMode()) {
-                        learnBtn.textContent = "Exit Learn";
-                        showNextKeyIndicator();
-                        
-                        // Disable other buttons
-                        playSongBtn.disabled = true;
-                        playBtn.disabled = true;
-                        recBtn.disabled = true;
-                    } else {
-                        // If initialization failed, turn off learn mode
-                        isLearnModeActive = false;
-                        learnBtn.classList.remove('active');
-                    }
+                if (isLearnModeActive && activeSession && activeSession.type === 'learn') {
+                    exitLearnSession();
                 } else {
-                    // Exit learn mode
-                    learnBtn.textContent = "Learn";
-                    resetLearnMode();
-                    display.textContent = "C4";
-                    
-                    // Re-enable other buttons
-                    playSongBtn.disabled = false;
-                    playBtn.disabled = false;
-                    recBtn.disabled = false;
+                    startLearnSession(currentSong);
                 }
             }
             
@@ -1629,75 +1673,92 @@
             
             // KEY LABEL TOGGLE FUNCTIONS REMOVED
             
-            // Toggle recording
+            // Toggle recording capture. Recording is a capture mode rather
+            // than one of the mutually exclusive playback sessions, but
+            // starting a take while a recording playback is running would let
+            // the playback's scheduled notes leak into the new take, so that
+            // playback session is cancelled first.
             function toggleRecording() {
-                isRecording = !isRecording;
-                
-                if (isRecording) {
+                if (!isRecording) {
+                    if (activeSession && activeSession.type === 'recplay') {
+                        stopSession();
+                    }
+                    isRecording = true;
                     recordedNotes = [];
                     recordStartTime = Date.now();
                     recBtn.classList.add("active", "breathing-red");
                 } else {
+                    isRecording = false;
                     recBtn.classList.remove("active", "breathing-red");
                 }
             }
             
-            // Play back recorded notes
-            function playRecording() {
+            // Play back recorded notes as a mutually exclusive 'recplay'
+            // session. All scheduled start/release/end timers belong to the
+            // session and are cleared wholesale by teardown/Stop.
+            function startRecordingPlayback() {
                 if (recordedNotes.length === 0) {
                     // Flash the button if nothing to play
                     playBtn.classList.add("active");
-                    setTimeout(() => {
+                    uiSetTimeout(() => {
                         playBtn.classList.remove("active");
                     }, 300);
-                    return;
+                    return false;
                 }
-                
-                // Stop any existing playback first
-                stopAllSounds();
-                
+
+                // A playback must not capture itself: finalize any recording
+                // still in progress (the take is already stored).
+                if (isRecording) {
+                    isRecording = false;
+                    recBtn.classList.remove("active", "breathing-red");
+                }
+
+                // Cancel any song/learn/previous-recplay session completely
+                const session = beginSession('recplay');
+
                 playBtn.classList.add("active", "breathing-green");
                 playBtn.disabled = true;
-                
+                playSongBtn.classList.remove("active", "breathing-green");
+                playSongBtn.textContent = "Play Song ▼";
+                nowPlayingLabel.classList.remove('visible');
+
                 // Sort notes by start time
                 const sortedNotes = [...recordedNotes].sort((a, b) => a.startTime - b.startTime);
-                
+
                 // Schedule each note to play at the right time
                 sortedNotes.forEach(note => {
                     // Schedule note start
-                    const startTimeoutId = setTimeout(() => {
+                    sessionSetTimeout(session, () => {
                         playNote(note.key, false, note.velocity || 0.8);
                     }, note.startTime);
-                    songTimeouts.push(startTimeoutId);
-                    
-                    // Schedule note release
-                    if (note.endTime) {
-                        const endTimeoutId = setTimeout(() => {
-                            releaseNote(note.key);
-                        }, note.endTime);
-                        songTimeouts.push(endTimeoutId);
-                    } else {
-                        // Default duration if no end time recorded
-                        const defaultDuration = note.startTime + 500;
-                        const endTimeoutId = setTimeout(() => {
-                            releaseNote(note.key);
-                        }, defaultDuration);
-                        songTimeouts.push(endTimeoutId);
-                    }
+
+                    // Schedule note release (recorded end time, or a default)
+                    const endTime = note.endTime != null ? note.endTime : note.startTime + 500;
+                    sessionSetTimeout(session, () => {
+                        releaseNote(note.key);
+                    }, endTime);
                 });
-                
+
                 // Find the time of the last note off event
                 const lastNoteTime = sortedNotes.reduce((latest, note) => {
                     const endTime = note.endTime || note.startTime + 500;
                     return endTime > latest ? endTime : latest;
                 }, 0);
-                
-                // Schedule the end of playback
-                const endTimeoutId = setTimeout(() => {
-                    playBtn.classList.remove("active", "breathing-green");
-                    playBtn.disabled = false;
+
+                // Schedule the end of playback -> canonical idle reconciliation
+                sessionSetTimeout(session, () => {
+                    console.log(`Recording playback finished: ${sortedNotes.length} notes`);
+                    if (activeSession === session) {
+                        stopSession();
+                    }
                 }, lastNoteTime + 100);
-                songTimeouts.push(endTimeoutId);
+
+                return true;
+            }
+
+            // Backwards-compatible name for the global console API
+            function playRecording() {
+                return startRecordingPlayback();
             }
             
             // Map note names to keyboard keys
@@ -2121,99 +2182,99 @@
                 return transposedMelody;
             }
             
-            // Play a selected song
-            function playSong(songName) {
-                if (!songName) {
+            // Play a selected song as a mutually exclusive 'song' session.
+            // Starting a song cancels any active song/learn/recplay session
+            // completely (timers, voices, highlights, indicators) first.
+            function startSongSession(songName) {
+                const targetSong = songName || currentSong;
+
+                if (!targetSong) {
                     console.error("No song name provided");
-                    alert("Error: No song name provided");
-                    return;
+                    return false;
                 }
-                
-                if (isSongPlaying) {
-                    // Stop current song first
-                    stopAllSounds();
-                    return;
+
+                // Select melody from the imported songs object
+                const melodySource = window.songs ? window.songs[targetSong] : null;
+                if (!melodySource) {
+                    console.error("Songs object not loaded or song not found:", targetSong);
+                    console.error("Available songs:", window.songs ? Object.keys(window.songs) : []);
+                    display.textContent = `Song not found: ${targetSong}`;
+                    uiSetTimeout(() => { if (!activeSession) display.textContent = "C4"; }, 2000);
+                    return false;
                 }
-                
+
                 // Initialize audio first if not already done
                 initAudio();
-                
+
                 // Ensure audio is running
                 if (audioContext && audioContext.state === 'suspended') {
                     audioContext.resume();
                 }
-                
-                // Select melody from the imported songs object
-                let melody;
-                if (!window.songs) {
-                    console.error("Songs object not loaded");
-                    alert("Error: Songs not loaded. Try refreshing the page.");
-                    return;
-                }
-                
-                if (window.songs[songName]) {
-                    melody = window.songs[songName];
-                    console.log('Melody found:', melody.length, 'notes');
-                    console.log('First 5 notes of original melody:', melody.slice(0, 5));
-                } else {
-                    console.error("Song not found:", songName);
-                    console.error("Available songs:", Object.keys(window.songs));
-                    alert(`Song not found: "${songName}". Available songs: ${Object.keys(window.songs).join(', ')}`);
-                    return;
-                }
-                
-                // Transpose melody to fit our keyboard range
-                melody = transposeMelodyToNewKeyboardRange(melody, songName);
-                console.log('Melody transposed. First 5 notes of transposed melody:', 
+
+                console.log('Melody found:', melodySource.length, 'notes');
+                console.log('First 5 notes of original melody:', melodySource.slice(0, 5));
+
+                // Transpose melody to fit our keyboard range (unchanged pipeline)
+                const melody = transposeMelodyToNewKeyboardRange(melodySource, targetSong);
+                console.log('Melody transposed. First 5 notes of transposed melody:',
                            melody.slice(0, 5).map(n => n.note));
-                
-                // Set song to playing
-                isSongPlaying = true;
-                currentSong = songName;
-                
+
+                // Cancel the previous session in full and open the song session
+                const session = beginSession('song', { songId: targetSong });
+                currentSong = targetSong;
+
+                // Song-specific control state
                 playSongBtn.classList.add("active", "breathing-green");
                 playSongBtn.textContent = "Playing ♪";
-                
+                playSongBtn.disabled = false; // the button itself toggles stop
+
+                // Reset the other controls to their idle appearance
+                playBtn.classList.remove("active", "breathing-green");
+                playBtn.disabled = false;
+                learnBtn.classList.remove("active");
+                learnBtn.textContent = "Learn";
+                learnBtn.disabled = false;
+                recBtn.disabled = false;
+
                 // Show the song title in the now playing label
-                // Get the song name from the corresponding link based on data-song attribute
-                const songLink = document.querySelector(`a[data-song="${songName}"]`);
+                const songLink = document.querySelector(`a[data-song="${targetSong}"]`);
                 if (songLink) {
-                    nowPlayingLabel.textContent = `Now Playing: ${songLink.textContent}`;
+                    nowPlayingLabel.textContent = `Now Playing: ${songLink.textContent.trim()}`;
                     nowPlayingLabel.classList.add('visible');
                 } else {
                     // Fallback to a formatted version of the song ID if link not found
-                    const formattedName = songName.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
+                    const formattedName = targetSong.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
                     nowPlayingLabel.textContent = `Now Playing: ${formattedName}`;
                     nowPlayingLabel.classList.add('visible');
                 }
-                
+
                 let currentTime = 0;
                 let notesPlayed = 0;
                 let notesSkipped = 0;
-                
+
                 // Emergency cache for common unmapped notes
                 const emergencyNoteCache = {};
-                
+
                 // Helper function to find an emergency key for a note
                 function findEmergencyKey(normalizedNote) {
                     // Check if we've already found an emergency key for this note
                     if (emergencyNoteCache[normalizedNote]) {
                         return emergencyNoteCache[normalizedNote];
                     }
-                    
+
                     let emergencyKey = null;
-                    
+
                     // Parse the note to get the base and octave
                     const baseMatch = normalizedNote.match(/([a-g][#b]?)([0-9])?/);
                     if (!baseMatch) return null;
-                    
+
                     const baseNote = baseMatch[1];
                     const octave = baseMatch[2] ? parseInt(baseMatch[2]) : 3;
-                    
+
                     // STRATEGY 1: Try the same note but in a different octave (2-4)
                     for (let testOctave = 3; testOctave <= 4; testOctave++) {
                         if (testOctave === octave) continue; // Skip original octave
-                        
+
                         const candidateNote = baseNote + testOctave;
                         if (noteToKeyMap[candidateNote]) {
                             emergencyKey = noteToKeyMap[candidateNote];
@@ -2221,25 +2282,25 @@
                             break;
                         }
                     }
-                    
+
                     // STRATEGY 2: Try same octave but different accidental version (e.g., C# instead of Db)
                     if (!emergencyKey) {
                         // Convert between sharp and flat if needed
                         const sharpToFlat = {
                             'c#': 'db', 'd#': 'eb', 'f#': 'gb', 'g#': 'ab', 'a#': 'bb'
                         };
-                        
+
                         const flatToSharp = {
                             'db': 'c#', 'eb': 'd#', 'gb': 'f#', 'ab': 'g#', 'bb': 'a#'
                         };
-                        
+
                         let alternateBase = null;
                         if (sharpToFlat[baseNote]) {
                             alternateBase = sharpToFlat[baseNote];
                         } else if (flatToSharp[baseNote]) {
                             alternateBase = flatToSharp[baseNote];
                         }
-                        
+
                         if (alternateBase) {
                             const candidateNote = alternateBase + octave;
                             if (noteToKeyMap[candidateNote]) {
@@ -2248,12 +2309,12 @@
                             }
                         }
                     }
-                    
+
                     // STRATEGY 3: Try any note with the same letter (A-G) in a valid octave
                     if (!emergencyKey) {
                         // Get just the letter part (a, b, c, etc.)
                         const noteLetter = baseNote.charAt(0);
-                        
+
                         // Try all combinations with this letter that are in our piano range
                         for (const [note, key] of Object.entries(noteToKeyMap)) {
                             if (note.startsWith(noteLetter) && note.match(/[2-5]$/)) {
@@ -2263,18 +2324,18 @@
                             }
                         }
                     }
-                    
+
                     // STRATEGY 4: If all else fails, just pick a middle key (C4)
                     if (!emergencyKey) {
                         emergencyKey = noteToKeyMap['c4']; // Default to middle C
                         console.log(`🚨🚨🚨 Absolute final resort (Strategy 4): ${normalizedNote} -> c4 (key: ${emergencyKey})`);
                     }
-                    
+
                     // Cache this for future reference
                     emergencyNoteCache[normalizedNote] = emergencyKey;
                     return emergencyKey;
                 }
-                
+
                 // Play each note with proper spacing
                 melody.forEach((item, index) => {
                     if (!item || !item.note) {
@@ -2282,155 +2343,99 @@
                         notesSkipped++;
                         return;
                     }
-                    
+
                     if (item.note === 'pause' || item.note === 'rest') {
                         // Just a pause - no need to schedule anything
                         currentTime += item.duration || 250;
                         return;
                     }
-                    
+
                     // Normalize note name
                     const normalizedNote = item.note.toLowerCase().trim();
-                    
+
                     // Get the key to play - either from the item itself or from the map
                     let keyToPlay = item.key;
-                    
+
                     if (!keyToPlay || keyToPlay === 'undefined') {
                         keyToPlay = noteToKeyMap[normalizedNote];
                     }
-                    
+
                     if (!keyToPlay) {
                         // Emergency handling - find any suitable key
                         keyToPlay = findEmergencyKey(normalizedNote);
-                        
+
                         if (!keyToPlay) {
                             // If all else fails, skip the note
-                        notesSkipped++;
+                            notesSkipped++;
                             console.warn(`Could not play note: "${item.note}" (normalized: "${normalizedNote}") at index ${index} - NO VALID KEY MAPPING FOUND`);
-                        currentTime += item.duration || 250; // Still advance time
-                        return;
+                            currentTime += item.duration || 250; // Still advance time
+                            return;
                         }
                     }
-                    
-                    // Normal case - schedule the note to play
-                    const playTimeoutId = setTimeout(() => {
+
+                    // Normal case - schedule the note to play (session-tracked)
+                    sessionSetTimeout(session, () => {
                         // Play the note and track it as from the song
                         playNote(keyToPlay, true, item.velocity || 0.8);
                     }, currentTime);
-                    songTimeouts.push(playTimeoutId);
-                    
+
                     // Schedule when to release the note
                     // Make sure the release happens BEFORE the next note
                     const releaseDuration = item.duration - (item.gap || 10);
-                    const releaseTimeoutId = setTimeout(() => {
+                    sessionSetTimeout(session, () => {
                         releaseNote(keyToPlay, true);
                     }, currentTime + releaseDuration);
-                    songTimeouts.push(releaseTimeoutId);
-                    
+
                     // Move time forward for next note scheduling
                     currentTime += item.duration || 250;
                     notesPlayed++;
                 });
-                
-                // Schedule the end of the song
-                const endTimeoutId = setTimeout(() => {
-                    isSongPlaying = false;
-                    playSongBtn.classList.remove("active", "breathing-green");
-                    playSongBtn.textContent = "Play Song ▼";
-                    
-                    // Log results
-                        console.log(`Song ${songName} finished: ${notesPlayed} notes played, ${notesSkipped} notes skipped`);
+
+                // Schedule the end of the song -> canonical idle reconciliation
+                sessionSetTimeout(session, () => {
+                    console.log(`Song ${targetSong} finished: ${notesPlayed} notes played, ${notesSkipped} notes skipped`);
+                    if (activeSession === session) {
+                        stopSession();
+                    }
                 }, currentTime + 200);
-                songTimeouts.push(endTimeoutId);
+
+                return true;
+            }
+
+            // Console/back-compat entry: always (re)start the requested song as
+            // the active session. The Play Song button uses its own
+            // play/stop toggle branch instead.
+            function playSong(songName) {
+                return startSongSession(songName);
             }
             
+            // Add each piano key to the allKeys array and setup event listeners
             // Add each piano key to the allKeys array and setup event listeners
             pianoKeys.forEach(key => {
                 const keyData = key.dataset.key;
                 allKeys.push(keyData);
-                
-                // Add mouse events to the key
+
+                // Mouse: press routes through the shared session-aware handler
                 key.addEventListener("mousedown", function() {
-                    initAudio(); // Make sure audio is initialized
-                    
-                    if (isLearnModeActive) {
-                        // Check if this is the correct key in learn mode
-                        const currentNote = currentLearnSong[currentLearnStep];
-                        
-                        if (currentNote && currentNote.key) {
-                            // The key is already mapped correctly by the transpose function
-                            if (keyData === currentNote.key) {
-                                // Correct key!
-                                playNote(keyData);
-                                
-                                // Mark this key as correct
-                                markKeyAsCorrect(key);
-                                
-                                // Move to the next step with a slight delay
-                                learnModeTimeout = setTimeout(() => {
-                                    currentLearnStep++;
-                                    showNextKeyIndicator();
-                                }, 300); // Reduced from 800ms to 300ms for faster response
-                            } else if (!ignoreWrongKeys) {
-                                // Play any key in non-strict mode
-                                playNote(keyData);
-                            }
-                        } else {
-                            // No current note or missing key - just play normally
-                            playNote(keyData);
-                        }
-                    } else {
-                        // Normal mode - play any key
-                        playNote(keyData);
-                    }
+                    pressPianoKey(keyData, key);
                 });
-                
+
                 key.addEventListener("mouseup", function() {
                     releaseNote(keyData);
                 });
-                
+
                 key.addEventListener("mouseleave", function() {
-                    // Always release the note when mouse leaves the key, even if it's not visually active
+                    // Always release the note when mouse leaves the key, even
+                    // if it is not visually active anymore.
                     releaseNote(keyData);
                 });
-                
+
                 // Touch events for mobile devices
                 key.addEventListener("touchstart", function(e) {
                     e.preventDefault();
-                    initAudio(); // Make sure audio is initialized
-                    
-                    if (isLearnModeActive) {
-                        // Check if this is the correct key in learn mode
-                        const currentNote = currentLearnSong[currentLearnStep];
-                        
-                        if (currentNote && currentNote.key) {
-                            // The key is already mapped correctly by the transpose function
-                            if (keyData === currentNote.key) {
-                                // Correct key!
-                                playNote(keyData);
-                                
-                                // Mark this key as correct
-                                markKeyAsCorrect(key);
-                                
-                                // Move to the next step with a slight delay
-                                learnModeTimeout = setTimeout(() => {
-                                    currentLearnStep++;
-                                    showNextKeyIndicator();
-                                }, 300); // Reduced from 800ms to 300ms for faster response
-                            } else if (!ignoreWrongKeys) {
-                                // Play any key in non-strict mode
-                                playNote(keyData);
-                            }
-                        } else {
-                            // No current note or missing key - just play normally
-                            playNote(keyData);
-                        }
-                    } else {
-                        // Normal mode - play any key
-                        playNote(keyData);
-                    }
+                    pressPianoKey(keyData, key);
                 });
-                
+
                 key.addEventListener("touchend", function() {
                     releaseNote(keyData);
                 });
@@ -2462,11 +2467,19 @@
             recBtn.addEventListener("click", toggleRecording);
             
             // Play recording button
-            playBtn.addEventListener("click", playRecording);
-            
-            // Play song button
+            playBtn.addEventListener("click", startRecordingPlayback);
+
+            // Play song button: while a song session is running it acts as a
+            // stop toggle (the old playSong guard behaviour); otherwise it
+            // starts the currently selected song. Switching to a DIFFERENT
+            // song always goes through the dropdown links, which start a new
+            // session and cancel the old one.
             playSongBtn.addEventListener("click", function() {
-                playSong(currentSong);
+                if (activeSession && activeSession.type === 'song') {
+                    stopSession();
+                } else {
+                    startSongSession(currentSong);
+                }
             });
             
             // Stop button
@@ -2484,16 +2497,11 @@
             
             // Set initial scale
             scalePiano(scaleSlider.value);
-            
-            // Make sure scale slider works properly on startup
+
+            // Re-apply once after startup in case layout/fonts settle. The
+            // input listener above is registered exactly once.
             setTimeout(() => {
-                // Initialize scale on page load
                 scalePiano(scaleSlider.value);
-                
-                // Make sure scale slider changes get applied
-                scaleSlider.addEventListener("input", function() {
-                    scalePiano(this.value);
-                });
             }, 100);
             
             // Check if songs are loaded correctly after a short delay
@@ -2512,24 +2520,18 @@
                     e.preventDefault();
                     const songId = this.getAttribute('data-song');
                     currentSong = songId;
-                    
-                    // Update display with the selected song
-                    display.textContent = `Selected: ${this.textContent}`;
-                    setTimeout(() => {
-                        display.textContent = "C4";
-                    }, 1500);
-                    
-                    // If we're in learn mode, reset and re-initialize with the new song
-                    if (isLearnModeActive) {
-                        resetLearnMode();
-                        if (initializeLearnMode()) {
-                            showNextKeyIndicator();
-                        }
+
+                    // In learn mode a dropdown choice switches the learn
+                    // session to the new song and re-points the indicator at
+                    // its first playable note. Otherwise it starts song
+                    // playback, fully cancelling whatever session is active
+                    // (including a song already playing).
+                    if (isLearnModeActive && activeSession && activeSession.type === 'learn') {
+                        startLearnSession(songId);
                     } else {
-                        // Otherwise, just play the song
-                        playSong(songId);
+                        startSongSession(songId);
                     }
-                    
+
                     return false;
                 });
             });
@@ -2537,16 +2539,104 @@
             // Learn button
             learnBtn.addEventListener("click", toggleLearnMode);
             
-            // Make functions available globally
+            // Make functions available globally (used by the browser console
+            // and by automated acceptance checks).
             window.playNote = playNote;
             window.releaseNote = releaseNote;
             window.toggleSustain = toggleSustain;
             window.toggleSound = toggleSound;
             window.toggleRecording = toggleRecording;
-            window.playRecording = playRecording;
+            window.playRecording = startRecordingPlayback;
+            window.startRecordingPlayback = startRecordingPlayback;
             window.playSong = playSong;
+            window.startSong = startSongSession;
+            window.toggleLearnMode = toggleLearnMode;
+            window.startLearn = startLearnSession;
             window.stopAllSounds = stopAllSounds;
+            window.stopSession = stopSession;
+            window.emergencyStop = emergencyStop;
             window.scalePiano = scalePiano;
+
+            // Compact session introspection/control API. Acceptance scripts can
+            // use it to fabricate short songs/takes and assert mutual
+            // exclusion, timer ownership and UI reconciliation.
+            window.EZPiano = {
+                version: 2,
+                getState() {
+                    const session = activeSession;
+                    const nextIndicator = document.querySelector('.key-indicator.next-key-indicator');
+                    return {
+                        sessionType: session ? session.type : null,
+                        sessionSongId: session ? (session.songId || null) : null,
+                        pendingTimers: session ? session.timers.size : 0,
+                        currentSong,
+                        isLearnModeActive,
+                        currentLearnStep,
+                        learnSongLength: currentLearnSong ? currentLearnSong.length : null,
+                        nextIndicatorKey: nextIndicator && nextIndicator.closest('.key')
+                            ? nextIndicator.closest('.key').dataset.key : null,
+                        isRecording,
+                        recordedNotes: recordedNotes.length,
+                        buttons: {
+                            playSongText: playSongBtn.textContent.trim(),
+                            playSongDisabled: playSongBtn.disabled,
+                            playSongActive: playSongBtn.classList.contains('active'),
+                            playText: playBtn.textContent.trim(),
+                            playDisabled: playBtn.disabled,
+                            playActive: playBtn.classList.contains('active'),
+                            learnText: learnBtn.textContent.trim(),
+                            learnDisabled: learnBtn.disabled,
+                            learnActive: learnBtn.classList.contains('active'),
+                            recActive: recBtn.classList.contains('active'),
+                            recDisabled: recBtn.disabled
+                        },
+                        nowPlayingVisible: nowPlayingLabel.classList.contains('visible'),
+                        nowPlayingText: nowPlayingLabel.textContent,
+                        highlights: Array.from(
+                            document.querySelectorAll('.piano-keys .key.active, .piano-keys .key.playing')
+                        ).map(k => k.dataset.key),
+                        indicators: Array.from(document.querySelectorAll('.key-indicator')).map(i => ({
+                            key: i.closest('.key') ? i.closest('.key').dataset.key : null,
+                            kind: i.classList.contains('correct-key-indicator') ? 'correct' : 'next'
+                        })),
+                        activeSoundKeys: Array.from(new Set([
+                            ...Object.keys(userActiveNotes),
+                            ...Object.keys(songActiveNotes)
+                        ]))
+                    };
+                },
+                // Register a self-made short song sample (same data format as
+                // notes/*.js: [{ note, duration, gap?, velocity?, key? }, ...]).
+                addSong(id, notes) {
+                    if (!window.songs) window.songs = {};
+                    window.songs[id] = notes;
+                    return id;
+                },
+                startSong(id) { return startSongSession(id); },
+                startLearn(id) { return startLearnSession(id); },
+                toggleLearn() { toggleLearnMode(); },
+                stop() { stopSession(); },
+                toggleRecording() { toggleRecording(); },
+                playRecording() { return startRecordingPlayback(); },
+                // Inject a recorded take directly: [{ key, startTime, endTime?, velocity? }]
+                addRecording(notes) {
+                    recordedNotes = notes.map(n => ({ ...n }));
+                    isRecording = false;
+                    recBtn.classList.remove('active', 'breathing-red');
+                    return recordedNotes.length;
+                },
+                // First playable keyboard key of a song after the shared
+                // transposition mapping (handy for assertions).
+                firstLearnKey(id) {
+                    const source = window.songs && window.songs[id];
+                    if (!source) return null;
+                    const melody = transposeMelodyToNewKeyboardRange([...source], id);
+                    for (const n of melody) {
+                        if (n && n.note !== 'rest' && n.note !== 'pause' && n.key) return n.key;
+                    }
+                    return null;
+                }
+            };
         }
         
         // Initialize on page load
