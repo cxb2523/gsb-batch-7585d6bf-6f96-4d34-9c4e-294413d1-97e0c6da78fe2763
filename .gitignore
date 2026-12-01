@@ -1,0 +1,72 @@
+# Dependencies
+node_modules/
+.babel-cache/
+
+# React Native
+.buckconfig
+
+# Metro
+.metro-health-check*
+
+# macOS
+.DS_Store
+*.pem
+
+# Debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Env files
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Android
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/captures/
+android/gradle/gradle-wrapper.jar
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+gen/
+bin/
+out/
+
+# Android keystore (sensitive)
+android/app/*.keystore
+android/app/*.jks
+android/app/debug.keystore
+android/app/release.keystore
+
+# iOS (not used but good to have)
+ios/Pods/
+ios/build/
+
+# Generated
+*.hprof
+
+# Testing
+coverage/
+
+# Temporary
+tmp/
+temp/
+
+# iOS
+ios/build/
+ios/Pods/
+ios/*.xcworkspace/xcuserdata/
+ios/*.xcodeproj/xcuserdata/
+ios/.xcode.env.local
