@@ -59,8 +59,7 @@ const ui = new UI({
   root: document.getElementById('ui')!, camera, renderer, post, scene,
   hooks: {
     async onSound(on) {
-      if (!on) { sound.setMuted(true); return; }
-      sound.setMuted(false);
+      if (!on) { sound.stop(); return; }
       await sound.start().catch(() => {});
     },
     onSoundMode(mode) { sound.setMode(mode); },
@@ -98,12 +97,8 @@ window.addEventListener('keyup', (e) => { if (e.key === 'l' || e.key === 'L') po
 // no gate: the triptych paints itself in, coarse strokes first
 ui.setVisible(true);
 
-// the frame loop pauses in a hidden tab, so pause the sound with it
-document.addEventListener('visibilitychange', () => {
-  if (!sound.context) return;
-  if (document.hidden) sound.context.suspend();
-  else if (ui.soundOn) sound.start().catch(() => {});
-});
+// the frame loop pauses in a hidden tab; the Soundscape itself suspends the audio
+// context on visibilitychange and resumes it only if the user still has sound on
 
 window.__garden = { camera, renderer, post, scene, ui, sound, life, animator, shutters };
 

@@ -94,6 +94,15 @@ async function main() {
   $('#zoomVal').textContent = view.scale.toFixed(4);
 
   $('#start').addEventListener('click', async () => { await sc.start(); $('#start').textContent = 'Audio running'; });
+  $('#stop').addEventListener('click', () => { sc.stop(); $('#start').textContent = 'Start audio'; });
+  // fake a tab switch: override document.hidden, then fire the event the Soundscape listens to
+  let fakedHidden = false;
+  $('#hide').addEventListener('click', () => {
+    fakedHidden = !fakedHidden;
+    Object.defineProperty(document, 'hidden', { value: fakedHidden, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    $('#hide').textContent = fakedHidden ? 'Simulate visible tab' : 'Simulate hidden tab';
+  });
   $('#mute').addEventListener('change', (e) => sc.setMuted((e.target as HTMLInputElement).checked));
   $('#mode').addEventListener('change', (e) => sc.setMode((e.target as HTMLSelectElement).value as SoundMode));
   sc.setMode($<HTMLSelectElement>('#mode').value as SoundMode);
@@ -133,7 +142,7 @@ async function main() {
       el('span', { class: 'name' }, a.type), ` ${a.title ? a.title : a.id} `,
       el('span', { class: 'dim' }, `g ${a.gain.toFixed(2)} pan ${a.pan.toFixed(2)}`))));
     const bw = sc.bedWeights;
-    $('#beds').textContent = `mode ${sc.mode} | beds eden ${bw.eden.toFixed(2)} garden ${bw.garden.toFixed(2)} hell ${bw.hell.toFixed(2)}  | voices ${act.length}  | ctx ${sc.context ? sc.context.state : 'none'}`;
+    $('#beds').textContent = `mode ${sc.mode} | beds eden ${bw.eden.toFixed(2)} garden ${bw.garden.toFixed(2)} hell ${bw.hell.toFixed(2)}  | voices ${act.length}  | ctx ${sc.context ? sc.context.state : 'none'} | ${sc.sounding ? 'sounding' : 'quiet'}`;
   }
 
   let frames = 0;

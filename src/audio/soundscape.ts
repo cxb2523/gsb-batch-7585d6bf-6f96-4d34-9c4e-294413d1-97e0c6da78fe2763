@@ -46,10 +46,12 @@ export class Soundscape {
   master: Master | null; // made with ctx
   beds: Record<PanelId, Bed>;
   active: Map<string, Active>;
+  releasing: Map<string, Active>; // fading out: the id stays taken until disposal
   _mode: SoundMode;
   slowFadeUntil: number;
   focusId: string | null;
   soloType: VoiceType | null;
+  enabled: boolean; // the user's sound switch: gates start/resume and voice spawning
   muted: boolean;
   volume: number;
   bedWeights: Record<PanelId, number>;
@@ -63,19 +65,31 @@ export class Soundscape {
     this.master = null;
     this.beds = {} as Record<PanelId, Bed>; // filled by start(), before anything reads it
     this.active = new Map(); // zone id -> { zone, voice, fade, panner, gain, pan }
+    this.releasing = new Map();
     this._mode = 'nature';
     this.slowFadeUntil = 0;
     this.focusId = null;
     this.soloType = null;
+    this.enabled = false;
     this.muted = false;
     this.volume = 1;
     this.bedWeights = { eden: 0, garden: 0, hell: 0 };
     this.lastView = null;
+    // a hidden tab pauses the audio clock; coming back resumes only if sound is still on
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) this.suspend();
+        else void this.resume();
+      });
+    }
   }
 
   get context(): AudioContext | null { return this.ctx; }
+  // The one switch the whole sound chain follows: the user turned sound on and did not mute it.
+  get sounding(): boolean { return this.enabled && !this.muted; }
 
   async start(): Promise<void> {
+    this.enabled = true;
     if (!this.ctx) {
       const ctx = new AudioContext({ latencyHint: 'playback' });
       this.ctx = ctx;
@@ -93,7 +107,40 @@ export class Soundscape {
       }
       if (this._mode === 'period') this.buildMusic();
     }
+    // a hidden tab stays suspended; the visibility listener resumes when it returns
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (this.ctx.state !== 'running') await this.ctx.resume();
+    if (this.lastView) this.update(this.lastView);
+  }
+
+  /** User switched sound off: voices fade out, beds go quiet, the context rests. start() rebuilds. */
+  stop(): void {
+    this.enabled = false;
+    this.silence();
+    // let the fade-outs play before the clock stops; a quick re-enable cancels it
+    setTimeout(() => { if (!this.enabled) this.suspend(); }, 900);
+  }
+
+  /** Fade every voice out and take the beds to zero; the context keeps running. */
+  silence(): void {
+    for (const [id, a] of [...this.active]) this.release(id, a);
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    for (const b of Object.values(this.beds)) {
+      b.fade.gain.setTargetAtTime(0, now, FADE_TC);
+      if (b.music) b.musicFade.gain.setTargetAtTime(0, now, FADE_TC);
+    }
+  }
+
+  suspend(): void {
+    if (this.ctx && this.ctx.state === 'running') void this.ctx.suspend().catch(() => {});
+  }
+
+  /** Back to a visible tab: resume only if the user still has sound on. */
+  async resume(): Promise<void> {
+    if (!this.enabled || !this.ctx) return;
+    if (this.ctx.state !== 'running') await this.ctx.resume().catch(() => {});
     if (this.lastView) this.update(this.lastView);
   }
 
@@ -129,7 +176,14 @@ export class Soundscape {
     }
   }
 
-  setMuted(m: boolean): void { this.muted = !!m; if (this.master) this.master.setMuted(this.muted); }
+  // Mute is a lifecycle gate, not just a master fader: voices stop and release on
+  // mute, and unmute rebuilds them from the current view on the next update.
+  setMuted(m: boolean): void {
+    this.muted = !!m;
+    if (this.master) this.master.setMuted(this.muted);
+    if (this.muted) this.silence();
+    else if (this.lastView) this.update(this.lastView);
+  }
   setVolume(v: number): void { this.volume = clamp(v, 0, 1); if (this.master) this.master.setVolume(this.volume); }
   focus(poiId: string | null): void { this.focusId = poiId || null; }
   // Dev harness: play exactly one voice type, centred, beds off. null restores.
@@ -146,6 +200,8 @@ export class Soundscape {
     if (!ctx || ctx.state !== 'running') return;
     const now = ctx.currentTime;
     const { cx, cy, scale, viewW, viewH } = view;
+    // muted or switched off: no new voices, beds fade to zero, everything releases below
+    const sounding = this.sounding;
 
     // 0 at the whole-painting overview, 1 once zoomed into a scene
     const z = clamp((Math.log(scale) - Math.log(SCALE_OVERVIEW)) / (Math.log(SCALE_CLOSE) - Math.log(SCALE_OVERVIEW)), 0, 1);
@@ -174,16 +230,18 @@ export class Soundscape {
     for (const p of this.scene.panels) {
       const w = sum > 0 ? Math.sqrt(weights[p.id] / sum) : 0; // equal-power
       this.bedWeights[p.id] = w;
-      const target = this.soloType ? 0 : w * bedMaster;
+      const target = sounding && !this.soloType ? w * bedMaster : 0;
       const b = this.beds[p.id];
       b.fade.gain.setTargetAtTime(target, now, tc);
-      if (b.music) b.musicFade.gain.setTargetAtTime(this.soloType ? 0 : w * musicMaster, now, tc);
+      if (b.music) b.musicFade.gain.setTargetAtTime(sounding && !this.soloType ? w * musicMaster : 0, now, tc);
     }
 
     // --- positional voices
     const viewR = 0.5 * Math.hypot(viewW, viewH) / scale;
     const wanted: { zone: Source; gain: number; pan: number; pinned?: boolean }[] = [];
-    if (this.soloType) {
+    if (!sounding) {
+      // nothing wanted: the keep-set below is empty, so every voice fades out
+    } else if (this.soloType) {
       wanted.push({ zone: { id: `solo-${this.soloType}`, type: this.soloType, panel: VOICE_PANEL[this.soloType] || 'garden', x: cx, y: cy, r: 1 }, gain: 1, pan: 0 });
     } else {
       const focusZone = focusing ? this.zoneForPoi(this.focusId!) : null;
@@ -214,7 +272,12 @@ export class Soundscape {
     for (const w of wanted) {
       keep.add(w.zone.id);
       let a = this.active.get(w.zone.id);
-      if (!a) a = this.spawn(w.zone);
+      if (!a) {
+        // a voice with this id may still be fading out (mode switch, mute): never
+        // double it up — wait for the release to finish before spawning again
+        if (this.releasing.has(w.zone.id)) continue;
+        a = this.spawn(w.zone);
+      }
       a.gain = w.gain; a.pan = w.pan;
       a.fade.gain.setTargetAtTime(w.gain, now, tc);
       a.panner.pan.setTargetAtTime(w.pan, now, 0.1);
@@ -249,8 +312,13 @@ export class Soundscape {
     if (a.dying) return;
     a.dying = true;
     this.active.delete(id);
+    this.releasing.set(id, a); // the id stays taken until the fade-out is disposed
     a.fade.gain.setTargetAtTime(0, this.ctx!.currentTime, tc);
-    setTimeout(() => { a.voice.dispose(); try { a.panner.disconnect(); } catch { /* detached */ } }, disposeMs);
+    setTimeout(() => {
+      a.voice.dispose();
+      try { a.panner.disconnect(); } catch { /* detached */ }
+      if (this.releasing.get(id) === a) this.releasing.delete(id);
+    }, disposeMs);
   }
 
   // Snapshot for the dev harness
