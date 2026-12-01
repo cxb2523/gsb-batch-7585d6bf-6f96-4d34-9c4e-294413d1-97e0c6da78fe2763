@@ -1,7 +1,11 @@
 "use client";
 
 import type { ExportPlan } from "@cutaway/export-engine";
-import { resolveAudioTimeline, type ResolvedAudioClip } from "@cutaway/render-engine";
+import {
+  gainEnvelopePoints,
+  resolveAudioTimeline,
+  type ResolvedAudioClip,
+} from "@cutaway/render-engine";
 import type { MediaBlobStore } from "@cutaway/media-engine";
 import type { ProjectDocument } from "@cutaway/types";
 
@@ -71,21 +75,32 @@ function scheduleClip(
   const end = start + clip.durationSeconds;
   const level = clip.gain;
 
-  // Gain automation runs in output time. Fades ramp from/to zero; without a
-  // fade the level is set flat at the clip's start.
-  if (clip.fadeInSeconds > 0) {
-    gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(
-      level,
-      start + Math.min(clip.fadeInSeconds, clip.durationSeconds),
-    );
+  if (clip.transitionEnvelopes.length > 0) {
+    // Transition overlap: schedule the resolver's merged envelope (clip fades +
+    // the picture-consistent crossfade/dip curve) as one ordered ramp list so
+    // the two sides' gains move exactly with the visible dissolve.
+    const points = gainEnvelopePoints(clip);
+    gain.gain.setValueAtTime(points[0]!.gain, start + points[0]!.offsetSeconds);
+    for (const point of points.slice(1)) {
+      gain.gain.linearRampToValueAtTime(point.gain, start + point.offsetSeconds);
+    }
   } else {
-    gain.gain.setValueAtTime(level, start);
-  }
-  if (clip.fadeOutSeconds > 0) {
-    const fadeStart = Math.max(start, end - clip.fadeOutSeconds);
-    gain.gain.setValueAtTime(level, fadeStart);
-    gain.gain.linearRampToValueAtTime(0, end);
+    // Gain automation runs in output time. Fades ramp from/to zero; without a
+    // fade the level is set flat at the clip's start.
+    if (clip.fadeInSeconds > 0) {
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(
+        level,
+        start + Math.min(clip.fadeInSeconds, clip.durationSeconds),
+      );
+    } else {
+      gain.gain.setValueAtTime(level, start);
+    }
+    if (clip.fadeOutSeconds > 0) {
+      const fadeStart = Math.max(start, end - clip.fadeOutSeconds);
+      gain.gain.setValueAtTime(level, fadeStart);
+      gain.gain.linearRampToValueAtTime(0, end);
+    }
   }
 
   source.connect(gain).connect(ctx.destination);

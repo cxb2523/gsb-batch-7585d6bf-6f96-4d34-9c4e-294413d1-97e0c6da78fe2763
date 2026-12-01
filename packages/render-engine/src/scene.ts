@@ -16,6 +16,7 @@
 
 import type {
   BlendMode,
+  CaptionBlock,
   Clip,
   ClipContent,
   Frame,
@@ -30,6 +31,14 @@ import { resolveMasks, type ResolvedMask } from "@cutaway/mask-engine";
 import { activeWordIndex, blockAtFrame, getCaptionPreset } from "@cutaway/caption-engine";
 import { isNeutralGrade, resolveGrade, type ResolvedGrade } from "@cutaway/color-engine";
 import { resolveEffects, type ResolvedEffect } from "@cutaway/effects-engine";
+import {
+  overlapBetween,
+  resolveTransitionOverlaps,
+  transitionCurveFactor,
+  transitionFactorAtFrame,
+  transitionOverlapAt,
+  type TransitionOverlap,
+} from "./transition";
 
 /** A transform with every animated property resolved to a concrete value. */
 export interface ResolvedTransform {
@@ -148,10 +157,26 @@ export interface ResolvedCaptionWord {
  *
  * Derived from the transcript's word data plus the track preset, so restyling
  * or re-timing is instant and never touches the words themselves.
+ *
+ * A frame inside a transition overlap carries one `ResolvedCaption` per side:
+ * the outgoing block is held across the window (its own word times are never
+ * shifted) alongside the incoming block, so both speakers stay subtitled while
+ * the picture dissolves. Outside an overlap there is at most one entry — the
+ * first caption track with a block at the frame, matching the legacy rule.
  */
 export interface ResolvedCaption {
+  /** The caption block this overlay was resolved from. */
+  blockId: Id;
+  /** The caption track owning the block. */
+  trackId: Id;
   words: ResolvedCaptionWord[];
   preset: CaptionPreset;
+  /**
+   * Which transition side this block belongs to when it is shown because of an
+   * overlap hold, or null for a normal (non-overlap) resolution. Lets backends
+   * arrange the two simultaneous lines without re-deriving the timeline rule.
+   */
+  transitionSide: "outgoing" | "incoming" | null;
 }
 
 export interface Scene {
@@ -162,7 +187,17 @@ export interface Scene {
   nodes: SceneNode[];
   /** Audio that should be sounding at this frame. */
   audio: AudioNode[];
-  /** The caption to overlay at this frame, or null. Drawn above all nodes. */
+  /**
+   * Every caption to overlay at this frame, in timeline order. During a
+   * transition overlap this contains both sides' blocks; otherwise it has zero
+   * or one entry. Drawn above all nodes.
+   */
+  captions: ResolvedCaption[];
+  /**
+   * The primary caption — `captions[0]` — or null. Retained as the
+   * single-caption convenience used by callers that only draw one line; the
+   * preview/export compositor iterates {@link captions} so overlap shows both.
+   */
   caption: ResolvedCaption | null;
 }
 
@@ -175,7 +210,9 @@ function isClipActive(clip: Clip, frame: Frame): boolean {
  * The opacity multiplier for a clip at `frame` under the transition model, or
  * null when the clip is not visible at all.
  *
- * Two overlap cases, both driven by the *incoming* clip's `transitionIn`:
+ * Two overlap cases, both driven by the *incoming* clip's `transitionIn` and
+ * backed by the shared rule in `./transition` (the same descriptors caption
+ * and audio resolve from):
  * - This clip is the incoming side: it fades in over its first D frames.
  * - This clip is the outgoing side: the next clip's transition renders it past
  *   its own end (a tail) while it fades out, so the two overlap across the cut.
@@ -193,26 +230,17 @@ export function transitionOpacity(clip: Clip, next: Clip | undefined, frame: Fra
     const transition = clip.transitionIn;
     if (transition && transition.durationFrames > 0 && frame < start + transition.durationFrames) {
       const t = (frame - start) / transition.durationFrames;
-      return transition.kind === "dip" ? Math.max(0, t * 2 - 1) : t;
+      return transitionCurveFactor(transition.kind, "incoming", t);
     }
     return 1;
   }
 
   // Outgoing tail: the next clip's transition pulls this one past its end.
-  const nextTransition = next?.transitionIn;
-  if (
-    next &&
-    nextTransition &&
-    nextTransition.durationFrames > 0 &&
-    next.startFrame === end && // only an exact cut crossfades
-    frame >= end &&
-    frame < end + nextTransition.durationFrames
-  ) {
-    const t = (frame - end) / nextTransition.durationFrames;
-    return nextTransition.kind === "dip" ? Math.max(0, 1 - t * 2) : 1 - t;
-  }
+  // `overlapBetween` encodes the exact-cut adjacency rule (a gap yields null).
+  const overlap = next ? overlapBetween(clip, next) : null;
+  if (!overlap) return null;
 
-  return null;
+  return transitionFactorAtFrame(overlap, "outgoing", frame);
 }
 
 function resolveTransform(clip: Clip, frame: Frame): ResolvedTransform {
@@ -433,13 +461,16 @@ export function resolveScene(project: ProjectDocument, frame: Frame): Scene {
 
   nodes.sort((a, b) => a.zIndex - b.zIndex);
 
+  const captions = resolveCaptions(project, frame);
+
   return {
     frame,
     resolution: settings.resolution,
     backgroundColor: settings.backgroundColor,
     nodes,
     audio,
-    caption: resolveCaption(project, frame),
+    captions,
+    caption: captions[0] ?? null,
   };
 }
 
@@ -455,23 +486,82 @@ function resolveClipGrade(clip: Clip, frame: Frame): ResolvedGrade | null {
   return isNeutralGrade(resolved) ? null : resolved;
 }
 
-/**
- * Resolves the caption to show at `frame`, across all caption tracks.
- *
- * The first track with an active block wins — overlapping caption tracks are
- * unusual, and picking one keeps the overlay unambiguous. Word highlighting is
- * baked in here so the compositor stays a dumb renderer.
- */
-function resolveCaption(project: ProjectDocument, frame: Frame): ResolvedCaption | null {
-  for (const track of Object.values(project.entities.captionTracks)) {
-    const block = blockAtFrame(track.blocks, frame);
-    if (!block) continue;
+/** Builds the fully styled caption overlay for one block at `frame`. */
+function resolveCaptionBlock(
+  trackId: Id,
+  presetId: string,
+  block: CaptionBlock,
+  frame: Frame,
+  transitionSide: ResolvedCaption["transitionSide"],
+): ResolvedCaption {
+  const active = activeWordIndex(block, frame);
+  return {
+    blockId: block.id,
+    trackId,
+    preset: getCaptionPreset(presetId),
+    transitionSide,
+    // Highlighting is evaluated against the block's OWN word timings at the
+    // current frame. The outgoing block is deliberately not shifted into the
+    // tail window, so its words keep their original in-block timing.
+    words: block.words.map((word, index) => ({ text: word.text, active: index === active })),
+  };
+}
 
-    const active = activeWordIndex(block, frame);
-    return {
-      preset: getCaptionPreset(track.presetId),
-      words: block.words.map((word, index) => ({ text: word.text, active: index === active })),
-    };
+/**
+ * Resolves every caption to show at `frame`, across all caption tracks.
+ *
+ * Outside a transition overlap this is the historical rule: the first track
+ * (in document order) with a block covering the frame wins, yielding zero or
+ * one caption.
+ *
+ * Inside a valid overlap window — the shared rule from `./transition`, i.e. an
+ * exact cut with the incoming clip's positive-duration `transitionIn` — the two
+ * sides' blocks are both retained:
+ * - the incoming side is the block normally active at `frame`;
+ * - the outgoing side is the block still on screen at the cut's last frame
+ *   (`cutFrame - 1`), held through the window.
+ *
+ * The held outgoing block is resolved at the current `frame` but with its
+ * original word times, so karaoke highlighting keeps tracking its own words
+ * (the last word stays highlighted in the tail, exactly as `activeWordIndex`
+ * specifies). A block spanning the cut is the same block on both anchors and is
+ * de-duplicated, so it is never drawn twice. When neither anchor has a block the
+ * result is empty (`Scene.caption` is then `null`). A gap never opens an
+ * overlap, so the ordinary single-caption rule applies there.
+ */
+function resolveCaptions(project: ProjectDocument, frame: Frame): ResolvedCaption[] {
+  const captionTracks = Object.values(project.entities.captionTracks);
+  const overlap = transitionOverlapAt(resolveTransitionOverlaps(project), frame);
+
+  if (!overlap) {
+    for (const track of captionTracks) {
+      const block = blockAtFrame(track.blocks, frame);
+      if (!block) continue;
+      return [resolveCaptionBlock(track.id, track.presetId, block, frame, null)];
+    }
+    return [];
   }
-  return null;
+
+  const resolved: ResolvedCaption[] = [];
+  const seenBlockIds = new Set<Id>();
+
+  const pushAt = (
+    anchorFrame: Frame,
+    side: Extract<ResolvedCaption["transitionSide"], "outgoing" | "incoming">,
+  ): void => {
+    for (const track of captionTracks) {
+      const block = blockAtFrame(track.blocks, anchorFrame);
+      if (!block || seenBlockIds.has(block.id)) continue;
+      seenBlockIds.add(block.id);
+      resolved.push(resolveCaptionBlock(track.id, track.presetId, block, frame, side));
+      return; // first track carrying a block at this anchor owns the side
+    }
+  };
+
+  // Timeline order: outgoing (held from the cut's last frame) first, then the
+  // incoming block active at the playhead.
+  pushAt(overlap.cutFrame - 1, "outgoing");
+  pushAt(frame, "incoming");
+
+  return resolved;
 }

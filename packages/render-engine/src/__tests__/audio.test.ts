@@ -9,7 +9,12 @@ import type {
 } from "@cutaway/types";
 import { staticValue } from "@cutaway/types";
 import { createClip, createProject, createTrack } from "@cutaway/utils";
-import { resolveAudioTimeline } from "../audio";
+import {
+  gainEnvelopePoints,
+  resolvedClipGainAtFrame,
+  resolveAudioTimeline,
+  transitionGainMultiplierAt,
+} from "../audio";
 
 function audioContent(over: Partial<AudioContent> = {}): AudioContent {
   return {
@@ -312,5 +317,247 @@ describe("resolveAudioTimeline — video clips", () => {
       300,
     );
     expect(resolved.map((r) => r.clipId).sort()).toEqual(["a", "v"]);
+  });
+});
+
+describe("resolveAudioTimeline — transition overlap gains", () => {
+  /** Two adjacent audio clips on one audio track; the incoming owns the transition. */
+  function transitionAudioProject(
+    transition: Clip["transitionIn"],
+    over: { track?: Partial<Track>; outVolume?: number; inVolume?: number; inStart?: number } = {},
+    mediaAssets: MediaAsset[] = [],
+  ): { project: ProjectDocument; track: Track; out: Clip; incoming: Clip } {
+    const track = audioTrack(over.track ?? {});
+    const out = createClip({
+      id: "a-out",
+      trackId: track.id,
+      startFrame: 0,
+      durationFrames: 100,
+      content: audioContent({ mediaId: "ao", volume: staticValue(over.outVolume ?? 1) }),
+    });
+    const incoming = {
+      ...createClip({
+        id: "a-in",
+        trackId: track.id,
+        startFrame: over.inStart ?? 100,
+        durationFrames: 100,
+        content: audioContent({ mediaId: "ai", volume: staticValue(over.inVolume ?? 1) }),
+      }),
+      transitionIn: transition,
+    } as Clip;
+    return {
+      project: projectWith([track], [out, incoming], mediaAssets),
+      track,
+      out,
+      incoming,
+    };
+  }
+
+  const gainsAt = (resolved: ReturnType<typeof resolveAudioTimeline>, frame: number) => {
+    const byId = Object.fromEntries(resolved.map((r) => [r.clipId, r]));
+    return {
+      out: resolvedClipGainAtFrame(byId["a-out"]!, frame, 0, 30),
+      incoming: resolvedClipGainAtFrame(byId["a-in"]!, frame, 0, 30),
+      byId,
+    };
+  };
+
+  it("attaches the shared crossfade envelope and extends the outgoing placement through the tail", () => {
+    const { project } = transitionAudioProject({ kind: "crossfade", durationFrames: 20 });
+    const resolved = resolveAudioTimeline(project, 0, 300);
+    const byId = Object.fromEntries(resolved.map((r) => [r.clipId, r]));
+    const out = byId["a-out"]!;
+    const incoming = byId["a-in"]!;
+
+    expect(out.transitionEnvelopes).toHaveLength(1);
+    expect(out.transitionEnvelopes[0]).toMatchObject({
+      kind: "crossfade",
+      side: "outgoing",
+      cutFrame: 100,
+      durationFrames: 20,
+      startSeconds: 100 / 30,
+      durationSeconds: 20 / 30,
+    });
+    expect(incoming.transitionEnvelopes[0]).toMatchObject({
+      kind: "crossfade",
+      side: "incoming",
+      cutFrame: 100,
+      durationFrames: 20,
+      startSeconds: 100 / 30,
+      durationSeconds: 20 / 30,
+    });
+
+    // The outgoing placement now spans its 20-frame fade tail: 120 frames = 4s.
+    expect(out.startSeconds).toBe(0);
+    expect(out.durationSeconds).toBeCloseTo(120 / 30);
+    expect(out.sourceInSeconds).toBe(0);
+    // The incoming placement keeps its own 100-frame body.
+    expect(incoming.startSeconds).toBeCloseTo(100 / 30);
+    expect(incoming.durationSeconds).toBeCloseTo(100 / 30);
+
+    // Base gains are still clip volume × track volume, untouched by the curve.
+    expect(out.gain).toBe(1);
+    expect(incoming.gain).toBe(1);
+  });
+
+  it("runs the two gains along the picture crossfade curve at window start/mid/end", () => {
+    const { project } = transitionAudioProject({ kind: "crossfade", durationFrames: 20 });
+    const resolved = resolveAudioTimeline(project, 0, 300);
+
+    // Window start (frame 100, t = 0): outgoing full, incoming silent.
+    expect(gainsAt(resolved, 100).out).toBeCloseTo(1);
+    expect(gainsAt(resolved, 100).incoming).toBeCloseTo(0);
+    // Quarter / halfway points follow 1-t and t.
+    expect(gainsAt(resolved, 105).out).toBeCloseTo(0.75);
+    expect(gainsAt(resolved, 105).incoming).toBeCloseTo(0.25);
+    expect(gainsAt(resolved, 110).out).toBeCloseTo(0.5);
+    expect(gainsAt(resolved, 110).incoming).toBeCloseTo(0.5);
+    expect(gainsAt(resolved, 115).out).toBeCloseTo(0.25);
+    expect(gainsAt(resolved, 115).incoming).toBeCloseTo(0.75);
+    // Window end (frame 120, t = 1): outgoing gone, incoming full — continuous.
+    expect(gainsAt(resolved, 120).out).toBeCloseTo(0);
+    expect(gainsAt(resolved, 120).incoming).toBeCloseTo(1);
+  });
+
+  it("runs the dip curve through black on both sides", () => {
+    const { project } = transitionAudioProject({ kind: "dip", durationFrames: 20 });
+    const resolved = resolveAudioTimeline(project, 0, 300);
+
+    expect(gainsAt(resolved, 100).out).toBeCloseTo(1);
+    expect(gainsAt(resolved, 100).incoming).toBeCloseTo(0);
+    // First half: outgoing collapses to black; incoming stays at zero.
+    expect(gainsAt(resolved, 105).out).toBeCloseTo(0.5);
+    expect(gainsAt(resolved, 105).incoming).toBeCloseTo(0);
+    expect(gainsAt(resolved, 110).out).toBeCloseTo(0);
+    expect(gainsAt(resolved, 110).incoming).toBeCloseTo(0);
+    // Second half: outgoing stays silent; incoming rises from black.
+    expect(gainsAt(resolved, 115).out).toBeCloseTo(0);
+    expect(gainsAt(resolved, 115).incoming).toBeCloseTo(0.5);
+    expect(gainsAt(resolved, 120).out).toBeCloseTo(0);
+    expect(gainsAt(resolved, 120).incoming).toBeCloseTo(1);
+  });
+
+  it("keeps gains flat outside the overlap and leaves unrelated clips untouched", () => {
+    const track = audioTrack();
+    const pair = transitionAudioProject({ kind: "crossfade", durationFrames: 20 });
+    const far = createClip({
+      id: "far",
+      trackId: track.id,
+      startFrame: 500,
+      durationFrames: 30,
+      content: audioContent({ mediaId: "af", volume: staticValue(0.8) }),
+    });
+    const project = projectWith([track], [pair.out, pair.incoming, far]);
+
+    const resolved = resolveAudioTimeline(project, 0, 600);
+    const byId = Object.fromEntries(resolved.map((r) => [r.clipId, r]));
+
+    // Far from the cut: base gain exactly clip volume × track volume, no envelope.
+    expect(byId["far"]!.gain).toBeCloseTo(0.8);
+    expect(byId["far"]!.transitionEnvelopes).toEqual([]);
+    expect(resolvedClipGainAtFrame(byId["far"]!, 510, 0, 30)).toBeCloseTo(0.8);
+    expect(transitionGainMultiplierAt(byId["far"]!, 510 / 30)).toBe(1);
+
+    // The transition clips are flat away from the window too.
+    expect(resolvedClipGainAtFrame(byId["a-out"]!, 50, 0, 30)).toBeCloseTo(1);
+    expect(resolvedClipGainAtFrame(byId["a-in"]!, 199, 0, 30)).toBeCloseTo(1);
+    expect(transitionGainMultiplierAt(byId["a-out"]!, 0)).toBeCloseTo(1);
+  });
+
+  it("scales the transition curve by clip volume and track volume", () => {
+    const { project } = transitionAudioProject(
+      { kind: "crossfade", durationFrames: 20 },
+      { track: { volume: 0.5 }, outVolume: 0.6, inVolume: 0.6 },
+    );
+    const resolved = resolveAudioTimeline(project, 0, 300);
+    const { out, incoming } = gainsAt(resolved, 110);
+    // base = 0.6 clip × 0.5 track = 0.3; half curve → 0.15.
+    expect(resolved.find((r) => r.clipId === "a-out")!.gain).toBeCloseTo(0.3);
+    expect(out).toBeCloseTo(0.15);
+    expect(incoming).toBeCloseTo(0.15);
+    expect(gainsAt(resolved, 120).incoming).toBeCloseTo(0.3);
+  });
+
+  it("creates no transition gain when the clips have a gap", () => {
+    const { project } = transitionAudioProject(
+      { kind: "crossfade", durationFrames: 20 },
+      { inStart: 120 }, // outgoing ends at 100, incoming starts at 120
+    );
+    const resolved = resolveAudioTimeline(project, 0, 300);
+    const byId = Object.fromEntries(resolved.map((r) => [r.clipId, r]));
+
+    expect(byId["a-out"]!.transitionEnvelopes).toEqual([]);
+    expect(byId["a-in"]!.transitionEnvelopes).toEqual([]);
+    // No tail extension: the outgoing placement keeps its 100-frame body.
+    expect(byId["a-out"]!.durationSeconds).toBeCloseTo(100 / 30);
+    expect(resolvedClipGainAtFrame(byId["a-out"]!, 105, 0, 30)).toBeCloseTo(1);
+    expect(resolvedClipGainAtFrame(byId["a-in"]!, 125, 0, 30)).toBeCloseTo(1);
+  });
+
+  it("applies the same transition rule to a video clip's embedded audio", () => {
+    const track = videoTrack();
+    const out = createClip({
+      id: "v-out",
+      trackId: track.id,
+      startFrame: 0,
+      durationFrames: 100,
+      content: videoContent({ mediaId: "v1" }),
+    });
+    const incoming = {
+      ...createClip({
+        id: "v-in",
+        trackId: track.id,
+        startFrame: 100,
+        durationFrames: 100,
+        content: videoContent({ mediaId: "v2" }),
+      }),
+      transitionIn: { kind: "crossfade" as const, durationFrames: 20 },
+    } as Clip;
+
+    const resolved = resolveAudioTimeline(
+      projectWith([track], [out, incoming], [media("v1", true), media("v2", true)]),
+      0,
+      300,
+    );
+    const byId = Object.fromEntries(resolved.map((r) => [r.clipId, r]));
+    expect(Object.keys(byId).sort()).toEqual(["v-in", "v-out"]);
+    expect(byId["v-out"]!.transitionEnvelopes[0]?.side).toBe("outgoing");
+    expect(byId["v-in"]!.transitionEnvelopes[0]?.side).toBe("incoming");
+    expect(byId["v-out"]!.durationSeconds).toBeCloseTo(120 / 30);
+    expect(resolvedClipGainAtFrame(byId["v-out"]!, 110, 0, 30)).toBeCloseTo(0.5);
+    expect(resolvedClipGainAtFrame(byId["v-in"]!, 110, 0, 30)).toBeCloseTo(0.5);
+  });
+
+  it("produces scheduler-ready automation knots matching the curve", () => {
+    const { project } = transitionAudioProject({ kind: "crossfade", durationFrames: 20 });
+    const resolved = resolveAudioTimeline(project, 0, 300);
+    const byId = Object.fromEntries(resolved.map((r) => [r.clipId, r]));
+
+    const inPoints = gainEnvelopePoints(byId["a-in"]!);
+    expect(inPoints[0]).toMatchObject({ offsetSeconds: 0, gain: 0 });
+    const rampTop = inPoints.find((p) => Math.abs(p.offsetSeconds - 20 / 30) < 1e-9)!;
+    expect(rampTop.gain).toBeCloseTo(1);
+    expect(inPoints[inPoints.length - 1]!.offsetSeconds).toBeCloseTo(100 / 30);
+    expect(inPoints[inPoints.length - 1]!.gain).toBeCloseTo(1);
+
+    const outPoints = gainEnvelopePoints(byId["a-out"]!);
+    expect(outPoints[0]).toMatchObject({ offsetSeconds: 0, gain: 1 });
+    const windowStart = outPoints.find((p) => Math.abs(p.offsetSeconds - 100 / 30) < 1e-9)!;
+    expect(windowStart.gain).toBeCloseTo(1);
+    const outEnd = outPoints[outPoints.length - 1]!;
+    expect(outEnd.offsetSeconds).toBeCloseTo(120 / 30);
+    expect(outEnd.gain).toBeCloseTo(0);
+  });
+
+  it("includes the dip midpoint knot in the automation envelope", () => {
+    const { project } = transitionAudioProject({ kind: "dip", durationFrames: 20 });
+    const resolved = resolveAudioTimeline(project, 0, 300);
+    const incoming = resolved.find((r) => r.clipId === "a-in")!;
+    const points = gainEnvelopePoints(incoming);
+    // Incoming window starts at the clip start; the dip midpoint is 10 frames in.
+    const midKnot = points.find((p) => Math.abs(p.offsetSeconds - 10 / 30) < 1e-9)!;
+    expect(midKnot.gain).toBeCloseTo(0);
+    const endKnot = points.find((p) => Math.abs(p.offsetSeconds - 20 / 30) < 1e-9)!;
+    expect(endKnot.gain).toBeCloseTo(1);
   });
 });

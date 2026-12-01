@@ -8,5 +8,6 @@
  */
 
 export * from "./scene";
+export * from "./transition";
 export * from "./audio";
 export * from "./decodeSchedule";

@@ -232,12 +232,37 @@ preview frame for frame.
 ## Transitions
 
 A transition is stored on the **incoming** clip (`Clip.transitionIn`), so a cut
-owns exactly one transition and the two sides can't disagree. It lives in the
-pure resolver: `transitionOpacity()` drives both visibility and opacity — the
-incoming clip fades in over its first _D_ frames, and the outgoing clip is
-rendered _past its own end_ (a tail) fading out, so the two overlap across the
-cut. `crossfade` dissolves them; `dip` routes both through black. Preview and
-export share the resolver, so a transition renders identically in both.
+owns exactly one transition and the two sides can't disagree. The overlap rule
+lives in one pure module, `render-engine/src/transition.ts`:
+`resolveTransitionOverlaps` enumerates the windows `[cut, cut + D)` only for
+adjacent same-track clips whose outgoing end equals the incoming start (an exact
+cut — a gap yields no overlap), and `transitionCurveFactor` defines the shared
+shape (`crossfade` linear `1-t`/`t`; `dip` through black with the midpoint
+knot).
+
+Every link reuses that rule instead of re-deriving it:
+
+- **Picture** — `transitionOpacity()` drives both visibility and opacity: the
+  incoming clip fades in over its first _D_ frames, and the outgoing clip is
+  rendered _past its own end_ (a tail) fading out, so the two overlap across the
+  cut. Preview and export share `resolveScene`, so a transition renders
+  identically in both.
+- **Captions** — `resolveCaptions()` keeps both sides' blocks inside a window:
+  the incoming block active at the playhead plus the outgoing block still on
+  screen at `cut - 1`, held through the tail. Each block's per-word highlight is
+  evaluated at the current frame against its own original word times — blocks
+  are never shifted, and a block spanning the cut is de-duplicated. Outside a
+  window the historical first-active-track-wins rule applies, and a window with
+  no blocks resolves to an empty caption list.
+- **Audio** — `resolveAudioTimeline()` attaches a `transitionEnvelopes` entry
+  per side using the same curve and extends the outgoing placement across its
+  tail (mirroring the picture). The base gain (clip volume × track volume, with
+  mute/solo and embedded-audio rules unchanged) is multiplied by the curve only
+  inside the window; `resolvedClipGainAt`/`gainEnvelopePoints` let the preview
+  scheduler and the offline export mixer schedule the identical ramp list.
+
+Because all three links consume the same descriptors, the overlap window is one
+time rule for picture, subtitles, and sound.
 
 ## Other decisions, recorded so they are not silently relitigated
 

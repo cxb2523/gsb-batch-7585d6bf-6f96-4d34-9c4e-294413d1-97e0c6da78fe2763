@@ -652,9 +652,17 @@ export class PixiSceneRenderer {
    * Kept in its own always-on-top container so captions never interleave with
    * clip z-order. The active word is a separate tinted Text so only it recolours
    * as the playhead advances — the karaoke effect — without restyling the line.
+   *
+   * A transition overlap can resolve two blocks at once (the outgoing block held
+   * across the window plus the incoming one); each is built as its own centered
+   * line and the lines stack vertically. A single caption keeps the historical
+   * placement pixel-for-pixel.
    */
   private syncCaption(scene: Scene): void {
-    if (!scene.caption) {
+    const captions =
+      scene.captions.length > 0 ? scene.captions : scene.caption ? [scene.caption] : [];
+
+    if (captions.length === 0) {
       if (this.captionContainer) this.captionContainer.visible = false;
       return;
     }
@@ -669,11 +677,39 @@ export class PixiSceneRenderer {
     this.root.setChildIndex(container, this.root.children.length - 1);
     container.removeChildren().forEach((child) => child.destroy());
 
-    const { preset, words } = scene.caption;
+    const { height } = this.lastResolution;
+    const lines = captions.map((caption) => this.buildCaptionLine(caption));
+
+    if (lines.length === 1) {
+      const line = lines[0]!;
+      // Frame origin is the centre, so y is the line's top in project pixels
+      // and x starts at minus half the line width.
+      this.placeCaptionLine(container, line, (line.caption.preset.positionY - 0.5) * height);
+      return;
+    }
+
+    // Two (or more) simultaneous blocks from a transition overlap: keep the
+    // first line (the outgoing block, in timeline order) in its usual preset
+    // slot and stack the remaining lines below it with a readable gap.
+    let topY = (lines[0]!.caption.preset.positionY - 0.5) * height;
+    for (const line of lines) {
+      this.placeCaptionLine(container, line, topY);
+      topY += line.fontSize * 1.15 + line.fontSize * 0.35;
+    }
+  }
+
+  /** Builds the word Text parts for one resolved caption, unpositioned. */
+  private buildCaptionLine(caption: NonNullable<Scene["caption"]>): {
+    caption: NonNullable<Scene["caption"]>;
+    parts: Text[];
+    width: number;
+    fontSize: number;
+    gap: number;
+  } {
+    const { preset, words } = caption;
     const gap = preset.fontSize * 0.28;
 
-    // Build each word as its own Text so the active one can be tinted, then lay
-    // them out on a single centred line.
+    // Build each word as its own Text so the active one can be tinted.
     const parts = words.map((word) => {
       const text = new Text({
         text: preset.uppercase ? word.text.toUpperCase() : word.text,
@@ -699,19 +735,22 @@ export class PixiSceneRenderer {
       return text;
     });
 
-    const totalWidth = parts.reduce((sum, part) => sum + part.width, 0) + gap * (parts.length - 1);
-    const { width, height } = this.lastResolution;
+    const width = parts.reduce((sum, part) => sum + part.width, 0) + gap * (parts.length - 1);
+    return { caption, parts, width, fontSize: preset.fontSize, gap };
+  }
 
-    // Frame origin is the centre, so x starts at minus half the line width.
-    let x = -totalWidth / 2;
-    const y = (preset.positionY - 0.5) * height;
-
-    for (const part of parts) {
-      part.position.set(x, y);
+  /** Positions a built caption line as a single centred row at the given top-y. */
+  private placeCaptionLine(
+    container: Container,
+    line: ReturnType<PixiSceneRenderer["buildCaptionLine"]>,
+    topY: number,
+  ): void {
+    let x = -line.width / 2;
+    for (const part of line.parts) {
+      part.position.set(x, topY);
       container.addChild(part);
-      x += part.width + gap;
+      x += part.width + line.gap;
     }
-    void width; // reserved for future word-wrap across the frame width
   }
 
   get projectResolution(): { width: number; height: number } {

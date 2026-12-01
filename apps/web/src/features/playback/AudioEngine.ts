@@ -2,7 +2,11 @@
 
 import type { Id, ProjectDocument } from "@cutaway/types";
 import type { MediaBlobStore } from "@cutaway/media-engine";
-import { resolveAudioTimeline, type ResolvedAudioClip } from "@cutaway/render-engine";
+import {
+  gainEnvelopePoints,
+  resolveAudioTimeline,
+  type ResolvedAudioClip,
+} from "@cutaway/render-engine";
 
 /**
  * Web Audio playback and the master clock.
@@ -170,6 +174,11 @@ export class AudioEngine {
  * Applies a clip's level and fades to its gain node, on the real (rate-scaled)
  * clock. Fades ramp from/to zero; a clip with no fade holds a flat level. This
  * mirrors the export mixer's envelope so preview and export sound the same.
+ *
+ * A clip inside a transition overlap instead schedules the resolver's merged
+ * envelope (clip fades plus the shared picture curve); envelope offsets are
+ * output seconds and are compressed onto the real clock by the transport
+ * `rate`, exactly like the legacy fade durations.
  */
 function applyGainEnvelope(
   gain: GainNode,
@@ -179,6 +188,16 @@ function applyGainEnvelope(
   rate: number,
 ): void {
   const level = clip.gain;
+
+  if (clip.transitionEnvelopes.length > 0) {
+    const points = gainEnvelopePoints(clip);
+    gain.gain.setValueAtTime(points[0]!.gain, when);
+    for (const point of points.slice(1)) {
+      gain.gain.linearRampToValueAtTime(point.gain, when + point.offsetSeconds / rate);
+    }
+    return;
+  }
+
   const fadeIn = Math.min(clip.fadeInSeconds, clip.durationSeconds) / rate;
   const fadeOut = clip.fadeOutSeconds / rate;
 

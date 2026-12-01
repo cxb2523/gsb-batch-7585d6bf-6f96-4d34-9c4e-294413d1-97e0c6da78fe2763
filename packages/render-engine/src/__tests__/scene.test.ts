@@ -492,3 +492,257 @@ describe("resolveScene — transitions", () => {
     expect(byId.in).toBeCloseTo(0.5);
   });
 });
+
+describe("resolveScene — transition overlap captions", () => {
+  const CROSS_D = 20; // window [100, 120) at 30fps
+
+  /** Two adjacent 100-frame clips, the incoming one owning a transition. */
+  function transitionProject(
+    transition: Clip["transitionIn"],
+    captionTracks: ProjectDocument["entities"]["captionTracks"],
+    incomingStart = 100,
+  ): ProjectDocument {
+    const track = createTrack({ id: "vt", kind: "video", index: 0 });
+    const outgoing = createClip({
+      id: "out",
+      trackId: track.id,
+      startFrame: 0,
+      durationFrames: 100,
+      content: videoContent("mA"),
+    });
+    const incoming = {
+      ...createClip({
+        id: "in",
+        trackId: track.id,
+        startFrame: incomingStart,
+        durationFrames: 100,
+        content: videoContent("mB"),
+      }),
+      transitionIn: transition,
+    };
+    const base = createProject();
+    return {
+      ...base,
+      entities: {
+        ...base.entities,
+        tracks: { [track.id]: track },
+        clips: { [outgoing.id]: outgoing, [incoming.id]: incoming as Clip },
+        captionTracks,
+      },
+      trackOrder: [track.id],
+    };
+  }
+
+  /** Outgoing block lives on [0,100) with two words; incoming on [100,200). */
+  function twoSideCaptions(): ProjectDocument["entities"]["captionTracks"] {
+    return {
+      ct1: {
+        id: "ct1",
+        sourceMediaId: null,
+        language: "en",
+        presetId: "core.captions.tiktok",
+        blocks: [
+          {
+            id: "cap-out",
+            styleOverrideId: null,
+            startFrame: 0,
+            endFrame: 100,
+            words: [
+              { text: "hello", startFrame: 0, endFrame: 50, confidence: 1 },
+              { text: "world", startFrame: 50, endFrame: 100, confidence: 1 },
+            ],
+          },
+          {
+            id: "cap-in",
+            styleOverrideId: null,
+            startFrame: 100,
+            endFrame: 200,
+            words: [
+              { text: "three", startFrame: 100, endFrame: 150, confidence: 1 },
+              { text: "four", startFrame: 150, endFrame: 200, confidence: 1 },
+            ],
+          },
+        ],
+      },
+    };
+  }
+
+  it("shows both sides' blocks during an exact-cut crossfade with correct per-word highlight", () => {
+    const project = transitionProject(
+      { kind: "crossfade", durationFrames: CROSS_D },
+      twoSideCaptions(),
+    );
+
+    for (const frame of [100, 105, 110, 119]) {
+      const scene = resolveScene(project, frame);
+      expect(scene.captions.map((c) => c.blockId)).toEqual(["cap-out", "cap-in"]);
+      // The singular alias stays the primary (outgoing-first) caption.
+      expect(scene.caption?.blockId).toBe("cap-out");
+      expect(scene.captions[0]!.transitionSide).toBe("outgoing");
+      expect(scene.captions[1]!.transitionSide).toBe("incoming");
+    }
+
+    // Mid-window (frame 110, t = 0.5): the outgoing block's OWN word times
+    // leave its final word "world" highlighted; the incoming block highlights
+    // its first word "three". No block is shifted into the tail.
+    const mid = resolveScene(project, 110).captions;
+    expect(mid[0]!.words.map((w) => [w.text, w.active])).toEqual([
+      ["hello", false],
+      ["world", true],
+    ]);
+    expect(mid[1]!.words.map((w) => [w.text, w.active])).toEqual([
+      ["three", true],
+      ["four", false],
+    ]);
+
+    // At frame 115 the incoming word boundary (150) has not moved either.
+    const at115 = resolveScene(project, 115).captions[1]!;
+    expect(at115.words.map((w) => w.active)).toEqual([true, false]);
+
+    // The resolver never mutates the document: word timings stay original.
+    const blocks = project.entities.captionTracks.ct1!.blocks;
+    expect(blocks[0]!.words.map((w) => [w.startFrame, w.endFrame])).toEqual([
+      [0, 50],
+      [50, 100],
+    ]);
+    expect(blocks[1]!.words.map((w) => [w.startFrame, w.endFrame])).toEqual([
+      [100, 150],
+      [150, 200],
+    ]);
+  });
+
+  it("keeps both blocks through a dip transition window too", () => {
+    const project = transitionProject({ kind: "dip", durationFrames: CROSS_D }, twoSideCaptions());
+    const scene = resolveScene(project, 110);
+    expect(scene.captions.map((c) => c.blockId)).toEqual(["cap-out", "cap-in"]);
+    // Highlight is still purely block-internal; the dip curve only governs
+    // picture/audio gain.
+    expect(scene.captions[0]!.words.find((w) => w.active)?.text).toBe("world");
+    expect(scene.captions[1]!.words.find((w) => w.active)?.text).toBe("three");
+  });
+
+  it("returns only the normal single caption once the window ends", () => {
+    const project = transitionProject(
+      { kind: "crossfade", durationFrames: CROSS_D },
+      twoSideCaptions(),
+    );
+    // Frame 120 is the half-open window end: the overlap rule no longer holds.
+    const scene = resolveScene(project, 120);
+    expect(scene.captions.map((c) => c.blockId)).toEqual(["cap-in"]);
+    expect(scene.caption?.blockId).toBe("cap-in");
+    expect(scene.captions[0]!.transitionSide).toBeNull();
+    // "three" still active at 120 per its original timing.
+    expect(scene.captions[0]!.words.map((w) => w.active)).toEqual([true, false]);
+  });
+
+  it("produces no overlap when the clips have a gap", () => {
+    const captionTracks: ProjectDocument["entities"]["captionTracks"] = {
+      ct1: {
+        id: "ct1",
+        sourceMediaId: null,
+        language: "en",
+        presetId: "core.captions.tiktok",
+        blocks: [
+          {
+            id: "cap-out",
+            styleOverrideId: null,
+            startFrame: 0,
+            endFrame: 100,
+            words: [{ text: "old", startFrame: 0, endFrame: 100, confidence: 1 }],
+          },
+          {
+            id: "cap-in",
+            styleOverrideId: null,
+            startFrame: 120,
+            endFrame: 220,
+            words: [{ text: "new", startFrame: 120, endFrame: 220, confidence: 1 }],
+          },
+        ],
+      },
+    };
+    // Outgoing ends at 100, incoming starts at 120 → 20-frame gap.
+    const project = transitionProject(
+      { kind: "crossfade", durationFrames: 20 },
+      captionTracks,
+      120,
+    );
+
+    // In the gap (frame 105) neither block is active → empty, never two.
+    const gapFrame = resolveScene(project, 105);
+    expect(gapFrame.captions).toEqual([]);
+    expect(gapFrame.caption).toBeNull();
+
+    // Inside the incoming clip's own head fade (frame 125) only its block shows.
+    const headFrame = resolveScene(project, 125);
+    expect(headFrame.captions.map((c) => c.blockId)).toEqual(["cap-in"]);
+  });
+
+  it("returns empty captions inside the window when no blocks exist", () => {
+    const project = transitionProject({ kind: "crossfade", durationFrames: CROSS_D }, {});
+    const scene = resolveScene(project, 110);
+    expect(scene.captions).toEqual([]);
+    expect(scene.caption).toBeNull();
+  });
+
+  it("returns empty when caption blocks exist but none anchor either side", () => {
+    const captionTracks: ProjectDocument["entities"]["captionTracks"] = {
+      ct1: {
+        id: "ct1",
+        sourceMediaId: null,
+        language: "en",
+        presetId: "core.captions.tiktok",
+        blocks: [
+          {
+            id: "far",
+            styleOverrideId: null,
+            startFrame: 500,
+            endFrame: 600,
+            words: [{ text: "later", startFrame: 500, endFrame: 600, confidence: 1 }],
+          },
+        ],
+      },
+    };
+    const project = transitionProject(
+      { kind: "crossfade", durationFrames: CROSS_D },
+      captionTracks,
+    );
+    const scene = resolveScene(project, 110);
+    expect(scene.captions).toEqual([]);
+    expect(scene.caption).toBeNull();
+  });
+
+  it("de-duplicates one block that spans the cut instead of showing it twice", () => {
+    const captionTracks: ProjectDocument["entities"]["captionTracks"] = {
+      ct1: {
+        id: "ct1",
+        sourceMediaId: null,
+        language: "en",
+        presetId: "core.captions.tiktok",
+        blocks: [
+          {
+            id: "spanning",
+            styleOverrideId: null,
+            startFrame: 50,
+            endFrame: 180,
+            words: [
+              { text: "across", startFrame: 50, endFrame: 110, confidence: 1 },
+              { text: "cut", startFrame: 110, endFrame: 180, confidence: 1 },
+            ],
+          },
+        ],
+      },
+    };
+    const project = transitionProject(
+      { kind: "crossfade", durationFrames: CROSS_D },
+      captionTracks,
+    );
+    const scene = resolveScene(project, 110);
+    expect(scene.captions).toHaveLength(1);
+    expect(scene.captions[0]!.blockId).toBe("spanning");
+    // Frame 110 is the half-open start of the word "cut", so it is active.
+    expect(scene.captions[0]!.words.map((w) => [w.text, w.active])).toEqual([
+      ["across", false],
+      ["cut", true],
+    ]);
+  });
+});
