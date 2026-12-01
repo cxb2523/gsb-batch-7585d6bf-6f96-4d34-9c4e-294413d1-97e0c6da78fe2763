@@ -23,6 +23,9 @@ export class MapUI {
   }
 
   open() {
+    // Opening the map switches the FSM out of WAITING/BITE, so the bite wait
+    // and hook window stop advancing while the player browses spots. Closing
+    // or travelling returns through IDLE, which wipes the pending cast.
     this.screen.classList.remove("hidden");
     this.render();
   }

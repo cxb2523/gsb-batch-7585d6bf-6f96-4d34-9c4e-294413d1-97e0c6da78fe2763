@@ -76,8 +76,13 @@ src/
 
 Game phases are explicit FSM states: `MENU, IDLE, CHARGING, FLYING, WAITING,
 BITE, REELING, CATCH, RETRIEVING, SHOP, JOURNAL, MAP` (pause is an overlay
-flag so resuming never re-enters a phase). All balance numbers live in
-`src/data/config.js` and the data tables in `src/data/`.
+flag so resuming never re-enters a phase). Pause and travel are hard state
+boundaries: pausing freezes the bite wait, hook window, bobber float clock and
+reel fight in place (resuming continues from the frozen values, never replaying
+the paused span), and travel/menu reset the whole cast — wait timer, rolled
+fish, distance zone, bobber and line target — so a new cast always starts clean.
+All balance numbers live in `src/data/config.js` and the data tables in
+`src/data/`.
 
 ## Content
 

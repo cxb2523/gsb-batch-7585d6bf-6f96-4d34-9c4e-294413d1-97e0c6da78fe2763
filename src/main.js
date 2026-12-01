@@ -67,7 +67,10 @@ const mapUI = new MapUI(
   }
 );
 const screens = new Screens({
-  onPlay: () => machine.set(Phase.IDLE),
+  onPlay: () => {
+    setPaused(false);
+    machine.set(Phase.IDLE);
+  },
   onResume: () => setPaused(false),
   onQuitToMenu: () => {
     saveGame();
@@ -78,6 +81,7 @@ const screens = new Screens({
   onResetSave: () => {
     resetSave();
     applySettings();
+    setPaused(false);
     travelTo(S.world.current, true);
     gclock.hours = S.world.hour;
     screens.showMenu(false);
@@ -104,9 +108,11 @@ function applySettings() {
 function travelTo(locId, silent = false) {
   const loc = LOCATION_BY_ID[locId] ?? LOCATION_BY_ID.lake;
   S.world.current = loc.id;
-  bite.cancel();
-  bobber.hide();
-  if (fight.active) fight.end();
+  // Travelling is a hard state boundary: drop the bobber, any pending bite or
+  // hook window, the rolled fish, the fight and the line target before the new
+  // spot's world is loaded. A fresh cast here can never inherit the old
+  // location's distance zone or selected fish.
+  clearCastState();
   env.load(loc);
   casting.attachTo(env.playerSpot);
   rig.setAnchor(env.playerSpot);
@@ -122,18 +128,56 @@ function travelTo(locId, silent = false) {
 }
 
 // ---------------------------------------------------------------------------
+// cast lifecycle: a hard boundary that wipes any in-flight cast
+// ---------------------------------------------------------------------------
+
+/**
+ * Drops everything tied to the current cast: bobber, bite wait / hook window,
+ * rolled fish, reel fight, line tension/target and hold-to-retrieve progress.
+ * Used by travel, menu and idle entry so no interrupted cast/wait/bite can leak
+ * into the next one. Safe to call in any phase.
+ */
+function clearCastState() {
+  bite.reset();
+  bobber.hide();
+  casting.setLineTarget(null);
+  casting.setLineTension(0);
+  casting.setBend(0);
+  if (fight.active) fight.end();
+  waitingHoldT = 0;
+  inputHeld = false;
+}
+
+// ---------------------------------------------------------------------------
 // pause (an overlay flag, not a phase — resuming never re-enters a phase)
 // ---------------------------------------------------------------------------
 
 let paused = false;
 
+/**
+ * Freezes every gameplay system that owns time: the bite wait, the hook
+ * reaction window, the bobber float/flight/retrieve clock, the reel fight and
+ * the rod/line animation. Each system's update() becomes a no-op while frozen,
+ * so resuming continues from the exact frozen values instead of replaying the
+ * paused span. No bite/miss/land events can fire while paused.
+ */
+function setSystemsFrozen(frozen) {
+  bite.setFrozen(frozen);
+  bobber.setFrozen(frozen);
+  fight.setFrozen(frozen);
+  casting.setFrozen(frozen);
+}
+
 function setPaused(on) {
   if (paused === on) return;
   if (on && !isGameplayPhase(machine.current)) return;
   paused = on;
+  setSystemsFrozen(on);
   if (on) {
     fight.setReeling(false);
     inputHeld = false;
+    spaceHeld = false;
+    waitingHoldT = 0;
     screens.showPause();
     saveGame();
   } else {
@@ -147,11 +191,7 @@ function setPaused(on) {
 
 machine.register(Phase.MENU, {
   enter() {
-    bite.cancel();
-    bobber.hide();
-    if (fight.active) fight.end();
-    casting.setBend(0);
-    casting.setLineTension(0);
+    clearCastState();
     hud.hide();
     rig.setMode("menu");
     screens.showMenu(S.stats.catches > 0 || S.profile.money !== CONFIG.economy.startMoney || S.profile.level > 1);
@@ -164,10 +204,7 @@ machine.register(Phase.IDLE, {
     shopUI.close();
     journalUI.close();
     mapUI.close();
-    bite.cancel();
-    bobber.hide();
-    casting.setBend(0);
-    casting.setLineTension(0);
+    clearCastState();
     rig.setMode("play");
     rig.setFocus(null);
     hud.show();
@@ -218,7 +255,8 @@ machine.register(Phase.CATCH, {});
 
 machine.register(Phase.RETRIEVING, {
   enter() {
-    bite.cancel();
+    // Retrieving abandons the wait entirely — no leftover timer/fish/zone.
+    bite.reset();
     bobber.startRetrieve();
   },
 });
@@ -256,23 +294,30 @@ machine.register(Phase.MAP, {
 
 const lastBobberPos = new THREE.Vector3();
 
-events.on("bobber:landed", ({ distance, zone }) => {
+// While paused the simulation is frozen, so any stray gameplay event must not
+// advance phases or fire effects. Drop them defensively.
+const gameplayEvent = (fn) => (data) => {
+  if (paused) return;
+  fn(data);
+};
+
+events.on("bobber:landed", gameplayEvent(({ distance, zone }) => {
   audio.play("splash", { strength: 0.9 });
   hud.setZone(`${CONFIG.zones.labels[zone]} waters · ${Math.round(distance)}m out`);
   bite.begin(zone);
   machine.set(Phase.WAITING);
-});
+}));
 
-events.on("bobber:retrieved", () => {
+events.on("bobber:retrieved", gameplayEvent(() => {
   machine.set(Phase.IDLE);
-});
+}));
 
-events.on("bite:nibble", () => {
+events.on("bite:nibble", gameplayEvent(() => {
   audio.play("plip");
   effects.ripple(bobber.pos, 1.5, 0.8);
-});
+}));
 
-events.on("bite:start", () => {
+events.on("bite:start", gameplayEvent(() => {
   lastBobberPos.copy(bobber.pos);
   audio.play("bite");
   hud.shake();
@@ -280,18 +325,18 @@ events.on("bite:start", () => {
   effects.splash(bobber.pos, 0.7);
   effects.ripple(bobber.pos, 2.2, 0.9);
   machine.set(Phase.BITE);
-});
+}));
 
-events.on("bite:missed", () => {
+events.on("bite:missed", gameplayEvent(() => {
   hud.toast("Too slow — it spat the hook...", "warn");
   audio.play("escape");
   machine.set(Phase.WAITING);
-});
+}));
 
-events.on("bite:hooked", ({ fish }) => {
+events.on("bite:hooked", gameplayEvent(({ fish }) => {
   lastBobberPos.copy(bobber.pos);
   machine.set(Phase.REELING, { fish });
-});
+}));
 
 events.on("fight:update", (data) => {
   hud.updateFight(data);
@@ -373,6 +418,7 @@ function pressUp() {
 
 container.addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
+  if (paused) return;
   inputHeld = true;
   waitingHoldT = 0;
   pressDown();
@@ -401,6 +447,7 @@ window.addEventListener("keydown", (e) => {
   switch (e.code) {
     case "Space":
       if (catchCard.active) return; // the card handles its own dismissal
+      if (paused) break; // never start a cast/reel behind the pause overlay
       spaceHeld = true;
       inputHeld = true;
       waitingHoldT = 0;
@@ -441,6 +488,13 @@ function toggleScreen(phase) {
     audio.play("click");
     machine.set(Phase.IDLE);
   } else if (machine.is(Phase.IDLE)) {
+    audio.init();
+    audio.play("click");
+    machine.set(phase);
+  } else if (phase === Phase.MAP && machine.is(Phase.WAITING, Phase.BITE)) {
+    // The map is reachable mid-cast so travelling while a bite is pending is a
+    // real, explicit action: opening it freezes the wait, and travelling (or
+    // closing back to IDLE) wipes the pending cast entirely.
     audio.init();
     audio.play("click");
     machine.set(phase);
@@ -596,12 +650,20 @@ function tick() {
       default:
         break;
     }
+  } else {
+    // Paused: keep the rod rig and line visually identical to the moment of
+    // pause. casting.update() early-returns while frozen but still rebuilds the
+    // line from its (unchanged) target so the geometry matches the frozen state.
+    casting.update(dt, { aiming: false, previewVisible: false });
   }
 
-  // the fishing line follows whatever is on the end of it
-  if (bobber.mode !== "hidden") casting.setLineTarget(bobber.pos);
-  else if (fight.active) casting.setLineTarget(fight.phase === "landing" && fight.fishMesh ? fight.fishMesh.position : fight.fishPoint);
-  else casting.setLineTarget(null);
+  // the fishing line follows whatever is on the end of it (left untouched while
+  // paused so the rig geometry stays exactly where the pause froze it)
+  if (!paused) {
+    if (bobber.mode !== "hidden") casting.setLineTarget(bobber.pos);
+    else if (fight.active) casting.setLineTarget(fight.phase === "landing" && fight.fishMesh ? fight.fishMesh.position : fight.fishPoint);
+    else casting.setLineTarget(null);
+  }
 
   rig.setAimYaw(casting.aimYaw);
   rig.update(dt);
@@ -627,4 +689,16 @@ requestAnimationFrame(() => {
 });
 
 // small debug handle (used by automated smoke tests; harmless in production)
-window.TIDELINE = { S, machine, version: 1 };
+window.TIDELINE = {
+  S,
+  machine,
+  version: 1,
+  // read-only-ish handles used by automated tests to inspect pause boundaries
+  get paused() {
+    return paused;
+  },
+  setPaused,
+  travelTo,
+  events,
+  systems: { bobber, bite, casting, fight, gclock },
+};

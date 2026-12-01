@@ -47,6 +47,7 @@ export class HUD {
     this.toasts = $("toasts");
     this.vignette = $("vignette");
     this.buttons = [$("btn-map"), $("btn-shop"), $("btn-journal")];
+    this.mapBtn = $("btn-map");
 
     this.bindEvents();
   }
@@ -74,7 +75,11 @@ export class HUD {
       this.setPrompt(PROMPTS[to] ?? "");
       this.prompt.classList.toggle("urgent", to === Phase.BITE);
       const idle = to === Phase.IDLE;
+      // The map stays reachable while a cast is out so travelling mid-wait is
+      // an explicit action (opening it freezes the wait; travel wipes it).
+      const mapReachable = idle || to === Phase.WAITING || to === Phase.BITE;
       for (const b of this.buttons) b.disabled = !idle;
+      this.mapBtn.disabled = !mapReachable;
       if (to === Phase.IDLE) this.setZone(null);
       if (to !== Phase.CHARGING) this.showPower(false);
       if (to !== Phase.REELING) this.showReel(false);

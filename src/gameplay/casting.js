@@ -28,6 +28,7 @@ export class CastingSystem {
     this.swayT = 0;
     this.bend = 0;
     this.bendTarget = 0;
+    this.frozen = false;
 
     this.buildRod();
     this.buildPreview();
@@ -221,6 +222,10 @@ export class CastingSystem {
 
   setLineTarget(target) {
     this.lineTarget = target;
+    // Nothing to connect the rod tip to — hide the line immediately rather than
+    // waiting for the next updateLine() (matters when a cast is cancelled while
+    // the rig is frozen, e.g. travelling from the pause overlay).
+    if (!target) this.line.visible = false;
   }
 
   setLineTension(t) {
@@ -256,6 +261,12 @@ export class CastingSystem {
    * @param {object} opts { aiming, previewVisible }
    */
   update(dt, opts = {}) {
+    // While paused the rod/line rig is frozen: no charge sweep, no sway/flick,
+    // no bend easing. The visuals stay exactly where the pause began.
+    if (this.frozen) {
+      this.updateLine();
+      return;
+    }
     if (opts.aiming) {
       const maxYaw = degToRad(CONFIG.cast.aimMaxYawDeg);
       this.targetYaw = lerp(-maxYaw, maxYaw, this.pointerX);
@@ -293,5 +304,10 @@ export class CastingSystem {
 
   setBend(t) {
     this.bendTarget = clamp(t, 0, 1);
+  }
+
+  /** Freezes/unfreezes rod/line animation (pause boundary). */
+  setFrozen(frozen) {
+    this.frozen = !!frozen;
   }
 }

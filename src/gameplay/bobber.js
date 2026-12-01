@@ -26,6 +26,7 @@ export class Bobber {
     this.dip = 0;
     this.dipTarget = 0;
     this.rippleTimer = 0;
+    this.frozen = false;
     this.group = this.build();
     this.group.visible = false;
     scene.add(this.group);
@@ -90,8 +91,17 @@ export class Bobber {
   hide() {
     this.mode = "hidden";
     this.group.visible = false;
+    this.vel.set(0, 0, 0);
+    this.floatT = 0;
+    this.flightT = 0;
+    this.rippleTimer = 0;
     this.dip = 0;
     this.dipTarget = 0;
+  }
+
+  /** Freezes/unfreezes flight, floating and retrieval clocks (pause boundary). */
+  setFrozen(frozen) {
+    this.frozen = !!frozen;
   }
 
   land() {
@@ -106,6 +116,9 @@ export class Bobber {
   }
 
   update(dt) {
+    // While paused the bobber is frozen in place: no flight integration, no
+    // float-phase clock, no splash/land event, no ripple emission.
+    if (this.frozen) return;
     switch (this.mode) {
       case "flying": {
         this.flightT += dt;

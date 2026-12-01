@@ -21,6 +21,7 @@ export class ReelFight {
     this.fishPoint = new THREE.Vector3();
     this.playerSpot = new THREE.Vector3();
     this.fishMesh = null;
+    this.frozen = false;
   }
 
   /**
@@ -69,10 +70,19 @@ export class ReelFight {
     this.active = false;
     this.phase = "idle";
     this.reeling = false;
+    this.frozen = false;
+    this.fish = null;
+    this.landing = null;
+    this.jump = null;
     if (this.fishMesh) {
       this.scene.remove(this.fishMesh);
       this.fishMesh = null;
     }
+  }
+
+  /** Freezes the fight timers/tension/progress while paused. */
+  setFrozen(frozen) {
+    this.frozen = !!frozen;
   }
 
   get tired() {
@@ -139,7 +149,7 @@ export class ReelFight {
   // ---------- main update ----------
 
   update(dt) {
-    if (!this.active) return;
+    if (!this.active || this.frozen) return;
 
     if (this.phase === "landing") {
       this.updateLanding(dt);
