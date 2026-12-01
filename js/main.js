@@ -267,7 +267,9 @@ sections.forEach((sec, i) => {
   b.className = 'rail__item'; b.type = 'button';
   b.innerHTML = `<span class="rail__label">${String(i).padStart(2, '0')} ${sec.dataset.name}</span><span class="rail__bar"></span>`;
   b.setAttribute('aria-label', `Go to ${sec.dataset.name}`);
-  b.addEventListener('click', () => lenis.scrollTo(sec, { duration: 2.4, easing: (t) => 1 - Math.pow(1 - t, 4) }));
+  // Unified chapter flow: resolve the target index first, then let the jump
+  // controller own the camera transition (see `requestChapter` below).
+  b.addEventListener('click', () => requestChapter(i));
   rail.append(b);
 });
 const railItems = [...rail.children];
@@ -276,7 +278,13 @@ const railItems = [...rail.children];
 const lenis = new Lenis({ lerp: reduced ? 1 : 0.075, smoothWheel: !reduced, wheelMultiplier: 0.9, touchMultiplier: 1.4 });
 lenis.on('scroll', ScrollTrigger.update);
 lenis.stop();
-document.querySelector('[data-home]').addEventListener('click', () => lenis.scrollTo(0, { duration: 4.5, easing: (t) => (t < 0.5 ? 8 * t ** 4 : 1 - Math.pow(-2 * t + 2, 4) / 2) }));
+// "Return to Earth" is just another chapter jump — same unified flow, with the
+// long 4s reverse flight the outro promises (reduced-motion still snaps).
+const REVERSE_EASE = (t) => (t < 0.5 ? 8 * t ** 4 : 1 - Math.pow(-2 * t + 2, 4) / 2);
+document.querySelector('[data-home]').addEventListener('click', () => requestChapter(0, { duration: 4200, ease: REVERSE_EASE }));
+// The brand links to #top; route it through the chapter flow too so it cannot
+// bypass the camera/HUD alignment (native anchor jumps would teleport scroll).
+document.querySelector('.brand').addEventListener('click', (e) => { e.preventDefault(); requestChapter(0); });
 
 /* ---------------- pointer + cursor ---------------- */
 const pointer = { x: 0, y: 0, sx: 0, sy: 0 };
@@ -309,14 +317,18 @@ function setActive(i) {
   if (i === activeIdx) return;
   activeIdx = i;
   document.documentElement.style.setProperty('--accent', ACCENTS[i]);
-  railItems.forEach((b, j) => b.classList.toggle('is-active', j === i));
+  railItems.forEach((b, j) => {
+    b.classList.toggle('is-active', j === i);
+    if (j === i) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+  });
   hud.ch.textContent = `${String(i).padStart(2, '0')} / ${String(N - 1).padStart(2, '0')}`;
 }
 
 /* ---------------- chapter reveals ---------------- */
 function countUp(el) {
   const end = parseFloat(el.dataset.count), dec = +(el.dataset.dec || 0), o = { v: 0 };
-  gsap.to(o, { v: end, duration: 1.6, ease: 'power3.out', onUpdate: () => { el.textContent = o.v.toLocaleString('en', { minimumFractionDigits: dec, maximumFractionDigits: dec }); } });
+  if (el._countTween) el._countTween.kill(); // a fast jump can re-enter a section; never stack counters
+  el._countTween = gsap.to(o, { v: end, duration: 1.6, ease: 'power3.out', onUpdate: () => { el.textContent = o.v.toLocaleString('en', { minimumFractionDigits: dec, maximumFractionDigits: dec }); } });
 }
 function setupReveals() {
   sections.forEach((sec) => {
@@ -333,7 +345,7 @@ function setupReveals() {
 }
 
 /* ---------------- frame loop ---------------- */
-let camT = 0, velS = 0, travel = 0, last = performance.now(), prevKm = 0, velKmS = 0;
+let camT = 0, velS = 0, travel = 0, last = performance.now(), velKmS = 0, prevCamX = 0;
 let frameAvg = 16, frames = 0;
 const smoother = (x) => x * x * x * (x * (x * 6 - 15) + 10);
 const tmpPos = new THREE.Vector3(), tmpLook = new THREE.Vector3();
@@ -347,14 +359,173 @@ function targetT() {
   return { t: (i + e) / (N - 1), f };
 }
 
+/* ---------------- unified chapter jump ----------------
+ * One clock for every chapter navigation: rail clicks, the Return-to-Earth CTA,
+ * the brand, `?at=N` deep links and browser history. While a jump is active it is
+ * the ONLY writer of camT; the camera, every camera-linked effect and the HUD all
+ * read that same camT each frame. The jump mirrors its eased progress into the
+ * real scroll position through Lenis (immediate writes — no competing Lenis
+ * tween), so ScrollTrigger/DOM stay aligned and the landing is exact.
+ * A new request replaces the active jump (last intent wins); wheel/touch,
+ * keyboard and scrollbar input cancel it and normal scroll driving resumes from
+ * the camera's live position. Reduced-motion and deep links land instantly. */
+const JUMP_EASE_OUT = (p) => 1 - Math.pow(1 - p, 4);                 // power4.out — the rail flight
+let jump = null;
+let jumpSeq = 0;
+const jumpLog = [];
+
+function chapterAnchorY(i) {
+  const sec = sections[i];
+  const y = sec.getBoundingClientRect().top + window.scrollY;
+  return Math.round(THREE.MathUtils.clamp(y, 0, lenis.limit));
+}
+
+function syncChapterURL(i) {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('at', String(i));
+    history.replaceState(null, '', url);
+  } catch { /* restricted history contexts (e.g. file://) — URL sync is optional */ }
+}
+
+function logJump(ev) {
+  jumpLog.push({ ...ev, at: Math.round(performance.now()) });
+  if (jumpLog.length > 40) jumpLog.shift();
+}
+
+function cancelJump(reason) {
+  if (!jump) return;
+  logJump({ type: 'cancel', id: jump.id, index: jump.index, reason });
+  jump.cancelled = true;
+  jump = null;
+}
+
+// Place camera + scroll directly on a chapter with no transition (deep link,
+// prefers-reduced-motion, or a click that already targets the settled chapter).
+function alignChapterInstant(i, { updateURL = true } = {}) {
+  jump = null;
+  const idx = THREE.MathUtils.clamp(Math.round(i), 0, N - 1);
+  camT = idx / (N - 1);
+  // Instant placement means the camera has no velocity: reset the telemetry
+  // rate baseline so the HUD never ghosts a "Warp" impulse from the distance
+  // model's one-frame jump (deep link / reduced motion / already-aligned click).
+  prevCamX = idx;
+  velKmS = 0;
+  const y = chapterAnchorY(idx);
+  lenis.scrollTo(y, { immediate: true, force: true });
+  lenis.animatedScroll = y;
+  lenis.targetScroll = y;
+  setActive(idx);
+  if (updateURL) syncChapterURL(idx);
+  logJump({ type: 'instant', id: 0, index: idx });
+  return idx;
+}
+
+function requestChapter(i, opts = {}) {
+  const idx = THREE.MathUtils.clamp(Math.round(i), 0, N - 1);
+  // Reduced motion or an explicit instant request (deep link) → direct定位.
+  if (reduced || opts.instant) return alignChapterInstant(idx, { updateURL: opts.updateURL !== false });
+  // A flight to this same chapter is already running — the last intent is identical.
+  if (jump && !jump.cancelled && jump.index === idx) return jump.id;
+  // Last intent wins: retire the previous transition. Only one camT writer exists.
+  if (jump) {
+    logJump({ type: 'retarget', id: jump.id, index: jump.index, to: idx });
+    jump.cancelled = true;
+  }
+  const fromT = camT;
+  const toT = idx / (N - 1);
+  const toY = chapterAnchorY(idx);
+  // Stop any Lenis smooth animation (wheel inertia etc.) so it cannot write scroll
+  // while our mirrored jump owns the scroll position. reset() also re-syncs
+  // Lenis's cached scroll to the native position — which is updated synchronously
+  // by a click's scroll-into-view even before its scroll event is dispatched, so
+  // baseline on the native value rather than Lenis's possibly-stale cache.
+  lenis.reset();
+  const fromY = Math.round(window.scrollY || lenis.animatedScroll || 0);
+  if (Math.abs(toT - fromT) < 1e-6 && Math.abs(fromY - toY) <= 1) {
+    return alignChapterInstant(idx);
+  }
+  const distChapters = Math.abs(toT - fromT) * (N - 1);
+  const duration = opts.duration ?? THREE.MathUtils.clamp(1.5 + distChapters * 0.22, 1.5, 2.8) * 1000;
+  jump = {
+    id: ++jumpSeq, index: idx,
+    fromT, toT, fromY, toY,
+    start: performance.now(), duration,
+    ease: opts.ease || JUMP_EASE_OUT,
+    writtenY: fromY, prevY: fromY, speedPx: 0,
+    cancelled: false,
+  };
+  syncChapterURL(idx);
+  logJump({ type: 'start', id: jump.id, index: idx, duration: Math.round(duration) });
+  return jump.id;
+}
+
+// Advance the active jump inside the frame loop. Returns the camera chapter float
+// for the HUD/hint and a signed px/frame speed source for warp/FOV/roll effects.
+function updateJump(now) {
+  const j = jump;
+  if (!j) return null;
+  const p = THREE.MathUtils.clamp((now - j.start) / j.duration, 0, 1);
+  const e = j.ease(p);
+  camT = j.fromT + (j.toT - j.fromT) * e;
+  const y = Math.round(j.fromY + (j.toY - j.fromY) * e);
+  if (y !== j.writtenY) {
+    lenis.scrollTo(y, { immediate: true, force: true });
+    j.writtenY = y;
+  }
+  j.speedPx = y - j.prevY;
+  j.prevY = y;
+  if (p >= 1) {
+    // Exact landing on the canonical chapter pair: curve keyframe t + section anchor.
+    camT = j.toT;
+    lenis.scrollTo(j.toY, { immediate: true, force: true });
+    lenis.animatedScroll = j.toY;
+    lenis.targetScroll = j.toY;
+    logJump({ type: 'complete', id: j.id, index: j.index });
+    jump = null;
+  }
+  return { f: camT * (N - 1), speedPx: j.speedPx };
+}
+
+// Manual input always supersedes a programmatic flight. Wheel/touch gestures reach
+// Lenis's virtual-scroll emitter and cancel immediately (no grace). The native
+// scroll listener is the backup for keyboard/scrollbar/scrollBy; a short birth
+// grace avoids racing the queued scroll event from the initiating click's own
+// scroll-into-view/focus adjustment.
+lenis.on('virtual-scroll', () => cancelJump('gesture'));
+addEventListener('scroll', () => {
+  if (jump && performance.now() - jump.start > 120 && Math.abs(window.scrollY - jump.writtenY) > 2) {
+    cancelJump('manual-scroll');
+  }
+}, { passive: true });
+
+// Browser back/forward with ?at=N runs the same unified flow.
+addEventListener('popstate', () => {
+  const at = new URLSearchParams(location.search).get('at');
+  requestChapter(at !== null && sections[+at] ? +at : 0);
+});
+
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   uTime.value = (now - clockStart) / 1000;
 
-  const { t, f } = targetT();
-  camT += (t - camT) * Math.min(1, dt * (reduced ? 20 : 5));
-  const vel = reduced ? 0 : Math.min(Math.abs(lenis.velocity) / 45, 1);
+  // While a chapter jump is active it drives camT directly (one clock for
+  // camera + effects + HUD). Otherwise the scroll→dwell-mapped path drives it
+  // with the usual exponential camera smoothing.
+  let f;
+  let speedSourcePx;
+  const jumpState = updateJump(now);
+  if (jumpState) {
+    f = jumpState.f;
+    speedSourcePx = jumpState.speedPx;
+  } else {
+    const tt = targetT();
+    f = tt.f;
+    camT += (tt.t - camT) * Math.min(1, dt * (reduced ? 20 : 5));
+    speedSourcePx = reduced ? 0 : lenis.velocity;
+  }
+  const vel = reduced ? 0 : Math.min(Math.abs(speedSourcePx) / 45, 1);
   velS += (vel - velS) * Math.min(1, dt * 4);
 
   posCurve.getPoint(camT, tmpPos);
@@ -364,7 +535,7 @@ function frame(now) {
   camera.lookAt(tmpLook);
   if (!reduced) {
     camera.translateX(pointer.sx * 0.6); camera.translateY(-pointer.sy * 0.4);
-    camera.rotateZ(-Math.sign(lenis.velocity || 0) * velS * 0.05);
+    camera.rotateZ(-Math.sign(speedSourcePx || 0) * velS * 0.05);
   }
   camera.fov = 45 + velS * 17;
   camera.updateProjectionMatrix();
@@ -374,8 +545,15 @@ function frame(now) {
   for (const [m, s] of spinners) m.rotation.y += dt * s;
   saturn.mesh.rotation.y += dt * 0.028;
 
-  // the belt fades in on approach so it doesn't clutter the Earth/Moon shots
-  const beltFade = THREE.MathUtils.smoothstep(-camera.position.z, 60, 125);
+  // Asteroid belt corridor centered near z ≈ -240. This is a pure function of the
+  // camera's actual position (which is derived from the same camT as the HUD), so
+  // it stays perfectly in sync during jumps in either direction: fade in on
+  // approach from the Earth/Mars side and fade fully out past the far edge —
+  // including a reverse flight from the black hole back toward the belt.
+  const zNeg = -camera.position.z;
+  const beltApproach = THREE.MathUtils.smoothstep(zNeg, 60, 125);
+  const beltExit = 1 - THREE.MathUtils.smoothstep(zNeg, 285, 330);
+  const beltFade = beltApproach * beltExit;
   belt.mesh.material.opacity = beltFade; belt.mesh.visible = beltFade > 0;
   belt.mesh.material.depthWrite = beltFade > 0.98;
   belt.dust.material.opacity = beltFade * 0.55;
@@ -407,11 +585,22 @@ function frame(now) {
 
   composer.render();
 
-  // HUD
-  setActive(Math.round(f));
+  // HUD chapter number + right-rail highlight follow the CAMERA progress `x`
+  // (the same camT that places the camera and drives every effect), so during a
+  // jump they move with the picture instead of racing ahead to the target.
+  setActive(THREE.MathUtils.clamp(Math.round(x), 0, N - 1));
   const km = distAt(x);
-  velKmS += ((Math.abs(km - prevKm) / Math.max(dt, 1e-3)) - velKmS) * Math.min(1, dt * 3);
-  prevKm = km;
+  // Velocity is the camera's own progress rate (chapters/s) mapped through the
+  // same log distance model — so the readout moves with the picture during a
+  // jump/manual scroll and returns to zero when the camera settles. A fast flush
+  // rate near rest prevents the logarithmic "Warp" readout from ghosting.
+  const camRate = Math.abs(x - prevCamX) / Math.max(dt, 1e-3);
+  prevCamX = x;
+  const dKmDx = Math.abs(distAt(Math.min(N - 1, x + 1e-3)) - distAt(Math.max(0, x - 1e-3))) / 2e-3;
+  const instVelKmS = camRate * dKmDx;
+  const velFilterK = Math.min(1, dt * (camRate < 0.05 ? 14 : 7));
+  velKmS += (instVelKmS - velKmS) * velFilterK;
+  if (instVelKmS === 0 && velKmS < 1) velKmS = 0;
   hud.dist.textContent = fmtDist(km);
   hud.vel.textContent = velKmS < 1 ? '0 km/s' : velKmS < C ? `${compact.format(velKmS)} km/s` : `Warp ${Math.log10(velKmS / C).toFixed(1)}`;
   const s = Math.floor(uTime.value);
@@ -463,9 +652,50 @@ async function boot() {
     .fromTo('.hud', { opacity: 0 }, { opacity: 1, duration: 1.2, stagger: 0.1 }, '-=1.4')
     .add(() => {
       lenis.start(); setupReveals(); document.body.classList.add('is-ready');
-      // deep link: ?at=4 starts at chapter 4
+      // Deep link ?at=N: the SAME unified flow in instant mode — the page lands
+      // directly on the chapter with camera, scroll and HUD aligned and no flight.
       const at = new URLSearchParams(location.search).get('at');
-      if (at !== null && sections[+at]) { lenis.scrollTo(sections[+at], { immediate: true, force: true }); camT = +at / (N - 1); }
+      if (at !== null && sections[+at]) requestChapter(+at, { instant: true });
     }, '-=1.6');
 }
+
+/* ---------------- inspection / acceptance hook ----------------
+ * Read-only live state plus the same entry point the rail uses. Kept on window
+ * so the behaviour can be verified by a static-server browser harness; it does
+ * not change any rendering or interaction. */
+window.__ODYSSEY__ = {
+  version: 2,
+  reduced,
+  goto: (i, opts) => requestChapter(i, opts),
+  cancel: () => cancelJump('api'),
+  log: jumpLog,
+  get state() {
+    const camX = camT * (N - 1);
+    return {
+      ready: document.body.classList.contains('is-ready'),
+      camT,
+      camX,
+      activeChapter: activeIdx,
+      chText: hud.ch.textContent,
+      distText: hud.dist.textContent,
+      velText: hud.vel.textContent,
+      scrollY: window.scrollY,
+      lenisScroll: lenis.animatedScroll,
+      limit: lenis.limit,
+      anchorY: sections.map((s) => Math.round(s.getBoundingClientRect().top + window.scrollY)),
+      jumpActive: !!jump,
+      jumpTarget: jump ? jump.index : null,
+      jumpId: jump ? jump.id : 0,
+      jumpProgress: jump ? THREE.MathUtils.clamp((performance.now() - jump.start) / jump.duration, 0, 1) : 1,
+      beltOpacity: belt.mesh.material.opacity,
+      beltVisible: belt.mesh.visible,
+      beltDustOpacity: belt.dust.material.opacity,
+      bhOn: bh.uniforms.uOn.value,
+      camPos: [camera.position.x, camera.position.y, camera.position.z],
+      skyFollowError: camera.position.distanceTo(sky.position),
+      urlAt: new URLSearchParams(location.search).get('at'),
+    };
+  },
+};
+
 boot();
