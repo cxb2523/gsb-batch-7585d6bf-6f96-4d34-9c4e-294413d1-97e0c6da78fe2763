@@ -168,12 +168,14 @@ async function boot(): Promise<void> {
   const menu = createMenu({
     onStartRace: () => {
       director.startRace();
+      menu.resetHud();
       chase.snap(director.player, terrain);
       menu.showScreen('none');
     },
     onResume: () => director.resume(),
     onRestart: () => {
       director.startRace();
+      menu.resetHud();
       chase.snap(director.player, terrain);
       menu.showScreen('none');
     },
@@ -461,6 +463,7 @@ async function boot(): Promise<void> {
     // Auto-start, for soak testing and automated playtests.
     setTimeout(() => {
       director.startRace();
+      menu.resetHud();
       chase.snap(director.player, terrain);
       menu.showScreen('none');
     }, 500);

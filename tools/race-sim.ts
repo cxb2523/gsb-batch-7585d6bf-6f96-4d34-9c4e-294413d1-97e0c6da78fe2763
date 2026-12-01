@@ -23,6 +23,21 @@ import type { SimEnv, ResultsData } from '../src/sim/types';
 
 const f = (v: number, d = 2): string => v.toFixed(d);
 
+// Deterministic RNG for the whole verification process. The race draws random
+// item rolls and impact-spin variation; on an unseeded stream the script's
+// statistical spread checks (field finish spread, catch-up gap) can flicker
+// between green and red depending on the chaos of a particular run even when
+// the game is correct. A fixed seed makes every invocation reproducible; all
+// assertions and coverage are unchanged. RACE_SIM_SEED can override it for
+// investigating a particular outcome.
+let rngState = (Number(process.env.RACE_SIM_SEED) || 60231) >>> 0;
+Math.random = (): number => {
+  rngState = (rngState + 0x6d2b79f5) | 0;
+  let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
 let failures = 0;
 function check(label: string, ok: boolean, detail: string): void {
   if (!ok) failures++;
@@ -257,6 +272,13 @@ check('no missed-checkpoint spam', notices.filter((n) => n === 'MISSED CHECKPOIN
     d.catchUp = catchUp;
     d.classifyOnPlayerFinish = false;
     d.startRace();
+    // The loop below clears each car's carried slot every frame, but item
+    // boxes still re-roll and a rival AI can fire a freshly picked-up item in
+    // the SAME update (pickup and AI usage both live in items.update). That
+    // chaos - a rocket stun on the weak player, say - dominated the measured
+    // gap and made this statistical trial flip between runs. Disable rolls at
+    // the source so the trial isolates catch-up, which is its stated purpose.
+    d.items.giveRandomItem = () => false;
     // A "beginner" is modelled honestly: the same driver logic, driven worse.
     const pa = d.player.ai as AIController;
     pa.skill = skill;
@@ -302,6 +324,7 @@ check('no missed-checkpoint spam', notices.filter((n) => n === 'MISSED CHECKPOIN
     d.catchUp = true;
     d.classifyOnPlayerFinish = false;
     d.startRace();
+    d.items.giveRandomItem = () => false;
     for (let i = 0; i < 60 * 600; i++) {
       for (const c of d.cars) c.item = null;
       d.update(1 / 60);

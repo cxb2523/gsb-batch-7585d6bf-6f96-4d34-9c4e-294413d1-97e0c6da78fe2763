@@ -74,6 +74,23 @@ export class Dust {
     (this.points.material as THREE.ShaderMaterial).uniforms.uPix.value = pr;
   }
 
+  /**
+   * Forget a car that has been torn down. The emission accumulator is keyed by
+   * CarSim instance; without this, every restart/quit would leave an entry for
+   * each retired car and the Map would grow for the whole session.
+   */
+  removeCar(car: CarSim): void {
+    this.emitAcc.delete(car);
+  }
+
+  /** Clear every live grain. Used when a race (re)starts or the game returns to menu. */
+  clear(): void {
+    this.life.fill(0);
+    this.size.fill(0);
+    this.vel.fill(0);
+    this.head = 0;
+  }
+
   emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, life: number): void {
     const i = this.head;
     this.head = (this.head + 1) % MAX;

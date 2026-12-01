@@ -12,6 +12,7 @@
 
 import * as THREE from 'three';
 import { clamp, angleWrap, TAU } from '../core/util';
+import { disposeObjectTree } from '../render/dispose';
 import type { CarSim } from './car';
 import type { ItemKind, SimEnv } from './types';
 
@@ -170,10 +171,26 @@ export class ItemField {
       b.grp.visible = true;
       b.grp.scale.setScalar(1);
     }
-    for (const p of this.peels) this.env.scene.remove(p.mesh);
+    // Every hazard from the previous race must leave the scene: dropping the
+    // references alone would leave the meshes (and their GPU resources) in
+    // the scene graph until the next startRace happened to call reset again.
+    for (const p of this.peels) {
+      this.env.scene.remove(p.mesh);
+      disposeObjectTree(p.mesh);
+    }
     this.peels.length = 0;
-    for (const r of this.rockets) this.env.scene.remove(r.mesh);
+    for (const r of this.rockets) {
+      this.env.scene.remove(r.mesh);
+      disposeObjectTree(r.mesh);
+    }
     this.rockets.length = 0;
+    // The explosion-ring pool is reused, but any ring still mid-animation must
+    // be hidden so it cannot freeze visible behind the menu/attract scene.
+    for (const fx of this.fx) {
+      fx.life = 0;
+      fx.t = 0;
+      fx.mesh.visible = false;
+    }
   }
 
   /** Trailing cars get better rolls, which keeps the field bunched up. */

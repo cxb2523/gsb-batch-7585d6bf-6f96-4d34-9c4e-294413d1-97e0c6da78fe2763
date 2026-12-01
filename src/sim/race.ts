@@ -18,6 +18,7 @@ import type { Livery } from '../core/liveries';
 import { CarSim } from './car';
 import { AIController } from './ai';
 import { ItemField } from './items';
+import { disposeObjectTree } from '../render/dispose';
 import { NEUTRAL_INPUT } from './types';
 import type { DriveInput, ItemKind, ResultsData, SimEnv, StandingRow } from './types';
 
@@ -129,12 +130,37 @@ export class RaceDirector {
 
   // ---- setup -------------------------------------------------------------
 
+  /**
+   * Remove every car of the current field from the scene and release its
+   * presentation resources.
+   *
+   * The shipping factory parents the shield bubble and the rival name tag to
+   * the car root, so removing the root detaches the whole subtree; the handles
+   * are still detached and disposed explicitly here so a factory that parents
+   * them to the scene (or re-parents them later) cannot leave them behind.
+   * Retired CarSim instances are also dropped from the dust emission map.
+   */
   private clearCars(): void {
-    for (const c of this.cars) {
-      if (c.mesh) this.env.scene.remove(c.mesh);
-      if (c.shieldMesh) this.env.scene.remove(c.shieldMesh);
-    }
+    for (const c of this.cars) this.destroyCar(c);
     this.cars.length = 0;
+  }
+
+  private destroyCar(c: CarSim): void {
+    const scene = this.env.scene;
+    // Detach each presentation handle from whatever parent owns it.
+    for (const obj of [c.tag, c.shieldMesh, c.mesh]) {
+      if (!obj) continue;
+      if (obj.parent) obj.parent.remove(obj);
+      scene.remove(obj);
+    }
+    // Release GPU resources. In the browser factory shield/tag were just
+    // detached from the root, so each subtree is disposed exactly once.
+    if (c.tag) disposeObjectTree(c.tag);
+    if (c.shieldMesh) disposeObjectTree(c.shieldMesh);
+    if (c.mesh) disposeObjectTree(c.mesh);
+    this.env.dust.removeCar(c);
+    c.tag = null;
+    c.shieldMesh = null;
   }
 
   private makeCar(livery: Livery, isPlayer: boolean, name?: string): CarSim {
@@ -190,35 +216,62 @@ export class RaceDirector {
 
   // ---- public API --------------------------------------------------------
 
+  /**
+   * Begin a fresh race. This is the single entry point used by the main-menu
+   * START, the pause-menu RESTART and the results RACE AGAIN paths, so every
+   * per-race datum and every scene-owned transient is reset here - a restart
+   * can never inherit the previous field's clock, order, best lap, items,
+   * boost or hazards.
+   */
   startRace(): void {
     this.env.audio.ensure();
     this.env.audio.duck(false);
+    // A restart triggered from the pause menu while the countdown numeral is
+    // still up must clear it; the new countdown emits its own numerals.
+    this.events.onCountdown?.(null);
+    // Tear down the previous field (attract pack or finished race) completely
+    // BEFORE building the new grid, so old car/shield/tag objects can never
+    // overlap the new lineup.
     this.spawnRaceGrid();
     this.items.reset();
+    this.env.dust.clear();
+
     this.state = 'countdown';
     this.countdownT = 3.9;
     this.prevCountdown = 4;
+    this.resumeTo = 'race';
     this.clock = 0;
     this.acc = 0;
     this.bestLap = null;
-    this.finishDelay = 0;
+    this.standingsT = 0;
     this.wrongWayT = 0;
     this.noticeT = 0;
+    this.finishDelay = 0;
     this.usedItemPrev = false;
+    this.wasBoosting = false;
+    this.playerInput = { ...NEUTRAL_INPUT };
     for (const c of this.cars) {
       c.lap = 0;
       c.lapTimes = [];
       c.cpIndex = 0;
       c.finished = false;
+      c.finishTime = 0;
       c.boost = 0.62;
-      c.lapStart = 0;
+      c.boosting = false;
+      c.turboing = false;
       c.item = null;
       c.shieldT = 0;
       c.turboT = 0;
       c.stunT = 0;
+      c.stunSpin = 0;
+      c.lapStart = 0;
       c.wrongWayT = 0;
       c.offRoadT = 0;
       c.stuckTimer = 0;
+      c.padCooldown = -1;
+      c.aiUseCd = 0;
+      c.impact = 0;
+      c.boostFlash = 0;
     }
     this.recomputeOrder();
     this.events.onStateChange?.(this.state);
@@ -236,14 +289,36 @@ export class RaceDirector {
 
   resume(): void {
     if (this.state !== 'paused') return;
+    // The clock and the fixed-step accumulator were never touched while
+    // paused (see update()), so resuming continues from the exact frozen
+    // remainder instead of swallowing the pause duration.
     this.state = this.resumeTo;
     this.env.audio.duck(false);
     this.events.onStateChange?.(this.state);
   }
 
+  /**
+   * Return to the main menu's attract mode. The previous race's cars are
+   * replaced by the attract pack via spawnAttractPack -> clearCars, and all
+   * race transients (item hazards, FX rings, dust, clocks) are cleared so the
+   * menu background shows only the fresh circulating pack.
+   */
   quitToMenu(): void {
     this.state = 'attract';
     this.env.audio.duck(true);
+    this.items.reset();
+    this.env.dust.clear();
+    this.clock = 0;
+    this.acc = 0;
+    this.standingsT = 0;
+    this.wrongWayT = 0;
+    this.noticeT = 0;
+    this.finishDelay = 0;
+    this.usedItemPrev = false;
+    this.wasBoosting = false;
+    this.resumeTo = 'race';
+    this.playerInput = { ...NEUTRAL_INPUT };
+    this.bestLap = null;
     this.spawnAttractPack();
     this.events.onCountdown?.(null);
     this.events.onStateChange?.(this.state);
@@ -273,6 +348,12 @@ export class RaceDirector {
         this.simulate(dt * 0.35, 4);
         break;
       case 'paused':
+        // Explicit freeze: neither the race clock (raceStep's clock += dt)
+        // nor the fixed-step accumulator (this.acc) is touched, and no
+        // physics substep runs. The frame dt the presenter keeps passing is
+        // ignored entirely, so a 10-minute pause advances race time by zero.
+        // On resume the old acc remainder is consumed as if no wall time had
+        // passed, which is why lap times never include the pause.
         break;
     }
   }

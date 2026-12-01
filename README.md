@@ -254,6 +254,7 @@ shipped code, not a re-implementation.
 npm run typecheck      # tsc --noEmit, strict
 npm run verify         # circuit geometry
 npm run verify:race    # headless full-race simulation
+npm run verify:session # pause-freeze / restart / quit lifecycle consistency
 npm run verify:pages   # boots the build from a GitHub Pages style subpath
 npm run verify:mobile  # emulated phone: multi-touch, menus, touch targets
 npm run playtest       # real browser, real Chrome (after npm run build)
@@ -274,6 +275,30 @@ power-up field, and asserts that a full three-lap race is completable: every
 car takes the flag, nobody goes off, lap times are plausible and consistent,
 the field finishes together, the ramp is actually jumped, attract mode is
 stable, and restarting reproduces the grid.
+
+The headless run uses a fixed seeded RNG (`RACE_SIM_SEED` overrides it) so the
+statistical spread checks are reproducible; the game itself still uses
+`Math.random` for item rolls and effects in the browser.
+
+### `npm run verify:session` — pause / restart / quit consistency
+
+Drives the real `RaceDirector` through the exact lifecycle a player uses, with a
+real `THREE.Scene` and a car factory whose object ownership mirrors
+`src/main.ts` (car root in the scene; shield bubble and rival name tag parented
+to the root). It asserts that:
+
+- pausing freezes `director.clock` **and** the fixed-step accumulator, including
+  a long burst of oversized frame deltas, and resuming continues from the frozen
+  remainder; a paired deterministic run proves a paused interval never changes
+  lap times;
+- restarting (from racing and from the pause menu) and quitting to the menu
+  detach and dispose the previous field's car roots, shields and name tags
+  before the new lineup is built — counts stay at exactly eight cars / eight
+  shields / seven tags on the grid (eight tagged cars in attract mode) across
+  repeated cycles, with no orphaned roots or hazard meshes;
+- `quitToMenu` also clears dropped bananas/rockets and explosion rings, and
+  every `startRace` resets lap, order/position, best lap, carried item and boost
+  reservoir together with all per-car bookkeeping.
 
 ### `npm run verify:pages` — deployment check
 

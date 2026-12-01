@@ -83,6 +83,8 @@ export interface Menu {
   showCountdown(text: string | null): void;
   showNotice(text: string, ms?: number): void;
   updateHud(state: HudState): void;
+  /** Return every HUD readout to its pristine pre-race values (called on race start/restart). */
+  resetHud(): void;
   setMinimap(data: MinimapData | null): void;
   setResults(data: ResultsData): void;
   setTelemetry(dist: number, speedKmh: number, wrapLength: number): void;
@@ -945,6 +947,39 @@ export function createMenu(hooks: MenuHooks = {}): Menu {
     }
   }
 
+  /**
+   * Synchronously restore the HUD to its boot-time readouts. The render loop
+   * pushes a full fresh HudState on the first countdown/race frame after a
+   * start, but calling this from the start/restart hooks guarantees the old
+   * race's clock, lap, position, standings and item slot can never linger in
+   * the DOM (or in the item-slot roll interval) across a restart.
+   */
+  function resetHud(): void {
+    if (rollTimer !== null) {
+      clearInterval(rollTimer);
+      rollTimer = null;
+    }
+    curItem = null;
+    hudEls.itemwrap.classList.add('hidden');
+    hudEls.itemname.textContent = '-';
+    hudEls.speed.textContent = '0';
+    hudEls.clock.textContent = fmtTime(0);
+    hudEls.pos.textContent = '1/8';
+    hudEls.lap.textContent = 'LAP 1/3';
+    hudEls.boost.style.transform = 'scaleX(0)';
+    hudEls.boostwrap.classList.add('empty');
+    hudEls.progress.style.height = '0%';
+    hudEls.standings.innerHTML = '';
+    hudEls.standings.style.display = 'none';
+    if (noticeTimer !== null) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+    alertEl.classList.remove('show');
+    cdEl.classList.remove('show');
+    lastHud = {};
+  }
+
   // ---- minimap ----------------------------------------------------------
   function buildTransform(points: [number, number][]): void {
     let minX = Infinity;
@@ -1127,6 +1162,7 @@ export function createMenu(hooks: MenuHooks = {}): Menu {
     showCountdown,
     showNotice,
     updateHud,
+    resetHud,
     setMinimap,
     setResults,
     setTelemetry,
