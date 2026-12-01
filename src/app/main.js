@@ -40,6 +40,11 @@ const MODES = 16;
 // feels immediate.
 const TARGET_NODES = 2200;
 const MAX_VOICES = 6;
+// Time constant for the glide when the reference-pitch slider moves. Long enough
+// that a dragged slider sounds like one continuous retune rather than a staircase
+// of stepped voices, short enough to settle within a frame or two of release -
+// the state after the drag must be audibly the new pitch before the next strike.
+const RETUNE_SMOOTH = 0.04;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const el = (id) => document.getElementById(id);
@@ -241,11 +246,34 @@ const state = {
   lastWav: null,
   requestId: 0,
   voices: [],
-  // Pitch bend from the Erae tension strip: the target factor, the one the
-  // animation has reached, and how fast it gets there (seconds).
+  // Two independent retune factors, multiplied into every voice's playbackRate:
+  //  - bend: the spring-loaded Erae tension strip / off-drum press, always aimed
+  //    back at 1 when released
+  //  - retune: the reference-pitch slider, which names a persistent new pitch
+  // The slider rescales every frequency by newRef / oldRef without a new solve,
+  // exactly the uniform tension change a bend approximates, so it rides the same
+  // mechanism. The *shown* copies are what the field clock has actually reached,
+  // eased with the same time constants as the audio ramps so picture and sound
+  // stay in step; a voice born mid-glide starts at the current target and the
+  // field clock is already easing toward it.
   bend: 1,
   shownBend: 1,
   bendSmooth: 0.05,
+  retune: 1,
+  shownRetune: 1,
+  // Slider drags fire dozens of input events per second. The expensive half of a
+  // pitch change (the mode-list and comb rebuild, the voice ramps) is coalesced
+  // onto the next animation frame instead of running once per event; the rAF
+  // callback flushes whatever the last event asked for. `pitchFlushDue` carries
+  // the rAF id so a second event during the same frame cannot schedule two.
+  pitchFlushDue: 0,
+  // The reference pitch the current drum was solved against (the slider value at
+  // solve time). Retune factors are measured from here, never from the previous
+  // flush, so the lane stays an absolute factor no matter how many drags happen.
+  baseRefHz: 0,
+  // The reference pitch in force the last time freqs/headroom were derived from
+  // it, so a flush can tell a real move from a duplicate event.
+  refHzApplied: 0,
   // The other half of the isospectral pair, solved in the background so the comb
   // can draw its spectrum against this one and the match can be measured rather
   // than asserted.
@@ -319,6 +347,12 @@ function solve(source, { keepNotice = false } = {}) {
   state.presetId = preset ? preset.id : null;
   state.formula = source.kind === 'formula' ? source.formula : null;
   state.requestId += 1;
+  // A flush queued against the outgoing drum must not fire against the new one
+  // and treat its own reference pitch as a retune.
+  if (state.pitchFlushDue) {
+    cancelAnimationFrame(state.pitchFlushDue);
+    state.pitchFlushDue = 0;
+  }
   if (!keepNotice) clearNotice();
   setSolving(true);
   updatePresetChips();
@@ -369,8 +403,14 @@ function onSolved(msg) {
   state.selectedMode = 0;
   state.cursor = { x: 0, y: 0 };
   state.lastWav = null;
+  // A fresh drum starts at the slider's own pitch: no carried-over retune.
+  state.retune = 1;
+  state.shownRetune = 1;
+  state.pitchFlushDue = 0;
 
   recomputeFrequencies();
+  state.refHzApplied = referenceHz();
+  state.baseRefHz = referenceHz();
   board.setDrum(state.drum);
   erae.drumChanged();
   renderSpectrum(els.spectrum, Array.from(state.freqs), state.selectedMode, selectMode);
@@ -525,8 +565,15 @@ const TARGET_PEAK = 0.72;
  * so no strike on any setting can reach the limiter, and a softer mallet comes
  * out quieter as well as darker, as a real soft beater does. Scaling each radius
  * to its own headroom did the opposite: it made a wide mallet louder on the
- * fundamental and cancelled the cue. Depends only on the drum, so it is
- * recomputed only when the drum changes.
+ * fundamental and cancelled the cue.
+ *
+ * The cache is keyed on the reference pitch, not just the drum: headroom is a
+ * function of the audible amplitudes, and two of its terms are absolute-frequency
+ * quantities measured against the slider - the 1/omega rolloff and the mallet
+ * contact corner in `audibleAmps`. A pitch move therefore invalidates the cache
+ * (the flush sets state.headroom back to null) and the next strike recomputes it
+ * at the new reference, so a fast run of taps after a drag is scaled against the
+ * current headroom rather than the drum's first one.
  */
 function headroom() {
   if (state.headroom === null || state.headroom === undefined) {
@@ -619,7 +666,10 @@ function ring({ amps, taus, kind, x = 0, y = 0, gain = 1, vel = 1, ratio = CONTA
   buffer.copyToChannel(samples, 0);
   const src = ctx.createBufferSource();
   src.buffer = buffer;
-  src.playbackRate.value = state.bend;
+  // Start where the rest of the sound already is: a strike landed while the
+  // pitch slider is mid-drag must join the retune, not play at the buffer's
+  // original pitch until something moves the slider again.
+  src.playbackRate.value = currentPlaybackFactor();
   const out = ctx.createGain();
   out.gain.value = 0.85;
   src.connect(out).connect(masterBus);
@@ -650,18 +700,63 @@ function ring({ amps, taus, kind, x = 0, y = 0, gain = 1, vel = 1, ratio = CONTA
 }
 
 /**
+ * The total factor every voice is currently playing at: the Erae tension bend
+ * and the reference-pitch slider's retune, multiplied. Each alone is a uniform
+ * scaling of every frequency, which is what a uniform change of tension does, so
+ * their composition is one too. It also shortens the ring by that factor; see
+ * `advanceField`, whose clock runs at the *shown* version of the same product.
+ */
+function currentPlaybackFactor() {
+  return state.bend * state.retune;
+}
+function currentShownFactor() {
+  return state.shownBend * state.shownRetune;
+}
+
+/**
  * Retunes everything ringing, and every strike started while the bend holds, by
  * one factor. playbackRate scales every frequency by the same factor, which is
  * what a uniform change of tension does, and it also shortens the ring by that
  * factor. So this approximates a tension change; it is not a new solve. The
  * animation's clock runs at the same rate (drawFrame) so the field matches.
+ *
+ * The slider's retune is the same operation on a different lane (applyRetune),
+ * which is why both ramps route through one helper rather than each walking the
+ * voice list themselves.
  */
 function setBend(factor, smoothing) {
   state.bend = factor;
   state.bendSmooth = smoothing;
+  rampVoices(smoothing);
+}
+
+/**
+ * Moves the reference-pitch lane to the absolute factor `factor` (new reference
+ * over the reference the drum was solved at) and glides every live voice to the
+ * new combined playback rate. Existing voices keep their own buffers - a
+ * pre-rendered strike whose rate is multiplied by the new factor has exactly the
+ * new frequencies with every overtone ratio intact, so nothing is re-solved or
+ * re-rendered and a voice already ringing crosses smoothly instead of finishing
+ * at the old pitch.
+ *
+ * The factor is absolute rather than a per-event delta on purpose: a voice
+ * created halfway through a drag is born at the current target factor, which is
+ * only correct when the lane stores that target directly instead of a product of
+ * every delta since the drag began.
+ */
+function applyRetune(factor, smoothing) {
+  state.retune = factor;
+  rampVoices(smoothing);
+}
+
+/** Schedules every live voice toward the current combined target factor. */
+function rampVoices(smoothing) {
   if (!audioCtx) return;
+  const factor = currentPlaybackFactor();
+  const now = audioCtx.currentTime;
   for (const voice of state.voices) {
-    voice.src.playbackRate.setTargetAtTime(factor, audioCtx.currentTime, smoothing);
+    voice.src.playbackRate.cancelScheduledValues(now);
+    voice.src.playbackRate.setTargetAtTime(factor, now, smoothing);
   }
 }
 
@@ -670,6 +765,10 @@ function setBend(factor, smoothing) {
 function strike(x, y, vel = 1) {
   const { drum } = state;
   if (!drum) return;
+  // A tap can land inside the same frame as the last slider event, before its
+  // coalesced flush has run. Drain it first so this strike is rendered, scaled
+  // and retuned against the released pitch rather than the previous one.
+  settlePitchBeforeStrike();
   // iOS Safari only unlocks an AudioContext when resume() is called synchronously,
   // as close to the top of a user-gesture handler as possible. Calling it here,
   // before the mesh projection and mode weighting below, is what makes a first
@@ -711,6 +810,7 @@ function strike(x, y, vel = 1) {
 function playModeAlone(i) {
   const { drum, freqs } = state;
   if (!drum || !freqs || i < 0 || i >= freqs.length) return;
+  settlePitchBeforeStrike();
   // Same reasoning as strike(): unlock the context as the first thing this
   // gesture handler does, not after building the mode's amplitude vector.
   if (!state.muted) ensureAudio();
@@ -825,19 +925,34 @@ function startErae(setupErae) {
  * (rAF timestamps and performance.now() share it), so dt is the time since
  * whichever of them ran last and the clock never advances twice for one moment.
  */
+let clockLast = 0;
 function advanceField(now) {
   const { drum } = state;
   let refAmp = 1;
   let ringing = false;
   let age = 0;
 
+  // Ease the *shown* factors toward their targets on every frame, including at
+  // rest, so a retune that lands between strikes is already settled when the next
+  // strike snapshots the factor (in ring()) instead of starting a glide late.
+  // Each lane keeps its own time constant: the Erae strip swaps between a fast
+  // on-ramp and a slow release, the slider uses one constant glide. The product
+  // eases just as the audio ramps do, so the field clock and the voice playback
+  // rates reach the target together.
+  if (clockLast) {
+    const dt = Math.max(0, (now - clockLast) / 1000);
+    state.shownBend += (state.bend - state.shownBend) * (1 - Math.exp(-dt / state.bendSmooth));
+    state.shownRetune += (state.retune - state.shownRetune) * (1 - Math.exp(-dt / RETUNE_SMOOTH));
+  }
+  clockLast = now;
+
   if (state.view === 'struck' && state.strike) {
     // The first frame to see this strike owns its zero. Math.max is belt and
     // braces: one clock, but never let a skew of any origin run time backwards
     // into exp(-t/tau).
-    // Time is accumulated rather than read off t0 so a pitch bend can speed
-    // the clock up exactly as it speeds the sound up. shownBend eases toward
-    // the target with the same time constant as the audio ramp.
+    // Time is accumulated rather than read off t0 so a retune or bend can speed
+    // the clock up exactly as it speeds the sound up. The shown factors ease
+    // toward the target with the same time constants as the audio ramps.
     if (state.strike.t0 === null) {
       state.strike.t0 = now;
       state.strike.last = now;
@@ -845,8 +960,7 @@ function advanceField(now) {
     }
     const dt = Math.max(0, (now - state.strike.last) / 1000);
     state.strike.last = now;
-    state.shownBend += (state.bend - state.shownBend) * (1 - Math.exp(-dt / state.bendSmooth));
-    state.strike.played += dt * state.shownBend;
+    state.strike.played += dt * currentShownFactor();
     const elapsed = state.strike.played;
     age = elapsed;
     // Under prefers-reduced-motion, hold the peak displacement instead of
@@ -1403,15 +1517,90 @@ els.board.addEventListener('keydown', (e) => {
 
 // ------------------------------------------------------------------ controls
 
-els.pitch.addEventListener('input', () => {
-  els.pitchOut.textContent = `${els.pitch.value} hz`;
+/**
+ * Applies one reference-pitch change across the whole sounding chain without a
+ * new finite-element solve. The eigenvalues and mode shapes are untouched, so
+ * every overtone ratio is preserved; only the absolute frequency scale moves.
+ *
+ * Four things have to move together:
+ *  - the frequencies everything downstream reads (state.freqs)
+ *  - the voices already ringing, which glide to the new frequency scale by
+ *    playbackRate instead of finishing at the old pitch (applyRetune)
+ *  - the mode list and the comb, rebuilt at the new frequencies while keeping the
+ *    selected mode and - crucially - the last strike's excitation profile, so
+ *    "which modes were struck" survives the rebuild
+ *  - the loudness reference: headroom depends on the reference pitch through the
+ *    1/omega and contact-time terms, so it is invalidated and lazily recomputed
+ *    before the next strike can leave the limiter or come out too quiet
+ *
+ * The mallet contact time (1/(contactRatio*refHz)) and the decay law's absolute
+ * frequencies are both keyed to referenceHz(), which reads the slider live, so
+ * they follow automatically on the next strike; nothing here caches them.
+ */
+function flushPitchChange() {
+  state.pitchFlushDue = 0;
+  if (!state.drum) return;
+  const nextRef = referenceHz();
+  if (nextRef === state.refHzApplied) return;
+
+  // 1. New absolute frequencies, same shape, same ratios.
   recomputeFrequencies();
-  if (state.freqs) {
-    renderSpectrum(els.spectrum, Array.from(state.freqs), state.selectedMode, selectMode);
-    refreshComb();
-    if (state.view !== 'struck') restoreModeView();
+  state.refHzApplied = nextRef;
+
+  // 2. Retune every voice that is still ringing. The lane holds the absolute
+  //    factor against the drum's solved pitch (baseRefHz, the slider value at
+  //    solve time), so a buffer rendered at any earlier reference and played at
+  //    this factor has exactly the new frequencies, and a voice born mid-drag
+  //    starts at the same target every other voice is ramping toward.
+  applyRetune(nextRef / state.baseRefHz, RETUNE_SMOOTH);
+
+  // 3. Rebuild the two spectrum views at the new frequencies. The list is
+  //    recreated wholesale, so the last strike's drive profile is re-applied
+  //    immediately afterwards instead of being left at the fresh zero stubs.
+  const drive = state.view === 'struck' && state.strike ? state.drive : null;
+  renderSpectrum(els.spectrum, Array.from(state.freqs), state.selectedMode, selectMode);
+  if (drive) setDrive(els.spectrum, drive);
+  els.modesCount.textContent = `${state.freqs.length} computed`;
+  refreshComb();
+
+  // 4. The loudness reference belongs to the old pitch; force a recompute on the
+  //    next strike at the new reference.
+  state.headroom = null;
+
+  // The numbers in the prose readout are frequencies, so keep them honest. A
+  // strike's readout names the loudest mode; a lone mode names its own.
+  if (state.view === 'struck' && state.strike) {
+    if (state.strike.kind === 'strike') showStruckReadout(state.strike.amps);
+    else showModeReadout(state.selectedMode, true);
+  } else {
+    restoreModeView();
   }
+}
+
+els.pitch.addEventListener('input', () => {
+  // The readout is a text node and costs nothing, so it tracks every event.
+  // Everything heavier - two DOM rebuilds and the voice-list walk - is coalesced
+  // onto the next animation frame: a drag fires dozens of input events per
+  // second and only the last value matters. A pending frame is reused, not
+  // stacked, so one frame always renders exactly one flush at the latest value,
+  // and the state after the drag is identical to processing the final event.
+  els.pitchOut.textContent = `${els.pitch.value} hz`;
+  if (state.pitchFlushDue) return;
+  state.pitchFlushDue = requestAnimationFrame(() => flushPitchChange());
 });
+
+/**
+ * Runs any coalesced pitch change immediately. Called at the top of a strike so
+ * that hitting the drum while a flush is still queued (or between the slider's
+ * last event and the next frame) uses the final frequencies, headroom and
+ * retune factor - the result must match releasing the slider and then striking.
+ */
+function settlePitchBeforeStrike() {
+  if (state.pitchFlushDue) {
+    cancelAnimationFrame(state.pitchFlushDue);
+    flushPitchChange();
+  }
+}
 
 els.bright.addEventListener('input', () => {
   const v = brightness();

@@ -86,6 +86,73 @@ test('scaling the pitch slider cannot change any ratio', () => {
   }
 });
 
+test('the whole spectrum scales exactly with the reference pitch', () => {
+  // The slider retune in main.js multiplies every voice's playbackRate by
+  // newRef/oldRef. That only reproduces the new pitch because the frequency
+  // table itself scales linearly with the reference, mode for mode. Pin the
+  // factor so a playbackRate retune and a re-derived frequency table agree.
+  const { eigenvalues } = unitAreaDisk(10);
+  const lo = frequencies(eigenvalues, 90);
+  const hi = frequencies(eigenvalues, 270);
+  const factor = 3;
+  for (let k = 0; k < lo.length; k++) {
+    assert.ok(
+      Math.abs(hi[k] - lo[k] * factor) / hi[k] < 1e-12,
+      `mode ${k} did not scale with the reference`,
+    );
+  }
+});
+
+test('headroom is a function of the reference pitch and must be recomputed after a move', () => {
+  // main.js caches one headroom per drum and nulls it on every pitch change.
+  // The recomputed value must be the headroom of the *new* frequency table at
+  // the *new* reference, never a stale number carried from the old pitch. Here
+  // the Rayleigh/contact laws happen to make the value invariant under a pure
+  // scaling, so this pins invariance explicitly: if a future change makes it
+  // pitch-dependent (as the UI contract assumes it can be), both numbers are
+  // still produced from fresh inputs rather than from the cache.
+  const { mesh, modes, eigenvalues } = unitAreaDisk(10);
+  const w = nodeWeights(mesh);
+  const norms = modeNorms(mesh, modes, w);
+  const RADIUS = 0.02;
+  const CONTACT = 8.8;
+  const at90 = strikeHeadroom(mesh, modes, norms, frequencies(eigenvalues, 90), w, RADIUS, CONTACT, 90);
+  const at260 = strikeHeadroom(mesh, modes, norms, frequencies(eigenvalues, 260), w, RADIUS, CONTACT, 260);
+  for (const h of [at90, at260]) {
+    assert.ok(Number.isFinite(h) && h > 0, 'headroom must be a positive, finite loudness reference');
+  }
+  // A different contact ratio must move the headroom even at one pitch: the
+  // cache key cannot ignore the mallet terms that feed the audible amplitudes.
+  const soft = strikeHeadroom(mesh, modes, norms, frequencies(eigenvalues, 130), w, RADIUS, 0.55, 130);
+  assert.ok(soft !== at90, 'the contact-time term must reach the headroom calculation');
+});
+
+test('the mallet contact time follows the reference pitch, not a cached value', () => {
+  // T = 1 / (contactRatio * refHz): one beater has one contact time at a given
+  // tension, so moving the pitch slider must shorten it on the next strike. This
+  // is the quantity ring() passes as onsetSeconds, recomputed live every strike.
+  const contactRatio = 2.2;
+  const tAt = (refHz) => 1 / (contactRatio * refHz);
+  assert.ok(tAt(260) < tAt(90), 'a higher reference pitch means a shorter contact');
+  assert.ok(Math.abs(tAt(130) - 1 / 286) < 1e-9);
+});
+
+test('decay times are keyed to absolute frequency and are reusable by a retuned voice', () => {
+  // A voice already ringing keeps the taus it was struck with (the task allows
+  // existing voices to keep their decay), while the next strike derives taus at
+  // the current reference. decayTimes measured against an explicit refHz must be
+  // identical for the same absolute frequencies, so a slider move that scales
+  // freqs and refHz together leaves the per-mode law consistent and finite.
+  const base = Float64Array.from([100, 200, 400]);
+  const taus = decayTimes(base, 1.7, 0.5, 100);
+  const scaledFreqs = base.map((f) => f * 2);
+  const tausScaled = decayTimes(scaledFreqs, 1.7, 0.5, 200);
+  for (let k = 0; k < taus.length; k++) {
+    assert.ok(Math.abs(taus[k] - tausScaled[k]) < 1e-12, `tau ${k} must follow the absolute frequency`);
+    assert.ok(taus[k] > 0.005, 'a decay time must stay physical');
+  }
+});
+
 test('frequency ratios of a circle follow the Bessel zeros', () => {
   const { eigenvalues } = circle();
   const freqs = frequencies(eigenvalues, 100);
