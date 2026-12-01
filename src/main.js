@@ -1198,6 +1198,16 @@ let frozen = false;
 function switchFreeze(on = !frozen) {
   if (on && !onStage()) return;
   frozen = on;
+  if (frozen && stage) {
+    // The loop's freeze branch stops ticking filters, so give the chain one held frame
+    // here: every filter reads `shared.still`, which makes the VHS transport abort an
+    // FF/REW wind at once, return its corner lettering to PLAY and stop its counter.
+    // Render that settled frame once so the readout on the held picture matches the
+    // transport state; later frozen frames redraw only on a resize.
+    shared.still.value = 1;
+    stage.frameFilters({ seconds: lastStamp / 1000, dt: 0, shared });
+    stage.render(lastStamp || performance.now(), shared.updateCamera);
+  }
   showHeld();
 }
 
@@ -1463,6 +1473,9 @@ function frame(stamp) {
   if (waiting.size > 0) applyWaiting();
   if (turned.size > 0) applyTurned();
   if (frozen) {
+    // The held channel stays true for the whole freeze; switchFreeze already gave the
+    // filter chain its one settling held frame when freeze was turned on.
+    shared.still.value = 1;
     // A resize wipes the canvas, so the held picture is drawn again as it was when held.
     if (stage.takeResized()) stage.render(lastStamp, shared.updateCamera);
     return;
@@ -1504,7 +1517,10 @@ function frame(stamp) {
   } else if (ahead) {
     dropAhead();
   }
-  shared.still.value = reducedMotion.matches ? 1 : 0;
+  // The hold channel every filter reads: reduced motion, or the pause-on-silence hold
+  // once the sound has been gone for PAUSE_AFTER_MS. While it is true the VHS transport
+  // aborts a wind and freezes its counter; clearing it lets the counter continue in place.
+  shared.still.value = reducedMotion.matches || held ? 1 : 0;
   // What each part of the look is told once a frame.
   const palette = findPalette(values.palette);
   const tick = { seconds, dt, heard: sounding, shared, values, camera: stage.camera, palette, gradient: findGradient(palette, values.colours), setColours };

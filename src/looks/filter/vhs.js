@@ -25,8 +25,10 @@ const CHROMA_GAIN = 1.7;
 const LIFT = 0.055;
 // The share of the screen's height at the bottom where the heads switch.
 const HEAD = 0.02;
-// A seek: how long it lasts, in seconds, and how many bars of noise run through the picture.
+// A seek: how long it lasts, in seconds, how fast the counter runs while the tape
+// winds (times the normal play rate), and how many bars of noise run through the picture.
 const SEEK_SECONDS = 1.15;
+const SEEK_RATE = 30;
 const BARS = 3;
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -138,16 +140,31 @@ export default {
     const ground = groundOf(context);
     const output = handOn(vec4(play(recorded((p) => colour.sample(p).rgb), uv, true), 1), (at) => play(recorded(ground), at, false));
 
-    // The counter starts at the page's own time, then runs with the tape.
+    // The counter starts at the page's own time, then runs with the tape. It is one
+    // accumulator for the life of this filter: pausing only stops it, and resuming
+    // carries on from the value it held, so the readout never jumps.
     let tape = null;
+    // Seconds into the seek under way; -1 while the tape is playing normally.
     let seekFor = -1;
+    // Which way the current (or last) wind runs; every drop toggles it, so a fresh
+    // drop while a wind is running restarts the trip in the other direction.
     let forward = false;
     let shown = '';
     const beaten = onsetOf('beat');
     const dropped = onsetOf('drop');
 
+    // Cuts a wind short at once: the noise bars and their travel stop and the corner
+    // lettering returns to PLAY. The counter is left untouched at its current value.
+    const stopSeek = () => {
+      seekFor = -1;
+      seek.value = 0;
+      seekClock.value = 0;
+    };
+
     function frame({ seconds, dt, shared }) {
       const signals = shared.signals;
+      // The global hold channel: the visitor's pause-hold and the freeze switch both
+      // arrive as `still` being true (and reduced motion sets it too).
       const still = (shared.still?.value ?? 0) > 0.5;
       if (tape === null) tape = seconds;
       if (beaten(signals) && !still) {
@@ -156,28 +173,38 @@ export default {
       }
       nudge.value *= Math.exp(-dt / 0.2);
 
-      // Each drop winds the other way from the last.
-      if (dropped(signals) && seekFor < 0) {
+      // Every drop starts a wind and toggles its direction from the last one. Unlike
+      // before, a drop that lands while a wind is already running is not swallowed: it
+      // restarts a complete SEEK_SECONDS trip in the new direction, and the direction
+      // lettering switches on this same frame. While the picture is held the transport
+      // is stopped, so the drop is only consumed by the onset detector.
+      if (dropped(signals) && !still) {
         seekFor = 0;
         forward = !forward;
         way.value = forward ? 1 : -1;
       }
-      let speed = 1;
-      if (seekFor >= 0) {
+
+      if (still) {
+        // Pause/freeze holds the transport: a wind under way is aborted immediately
+        // and neither the seek nor the counter advances for the held frames.
+        if (seekFor >= 0) stopSeek();
+      } else if (seekFor >= 0) {
         seekFor += dt;
         seekClock.value = seekFor;
         // The bars flash through the picture, so with less motion asked for the tape
         // winds with only its lettering to show it.
-        seek.value = still ? 0 : ease(0, 0.08, seekFor) * (1 - ease(SEEK_SECONDS - 0.3, SEEK_SECONDS, seekFor));
-        speed = forward ? 30 : -30;
-        if (seekFor >= SEEK_SECONDS) {
-          seekFor = -1;
-          seek.value = 0;
-        }
+        seek.value = ease(0, 0.08, seekFor) * (1 - ease(SEEK_SECONDS - 0.3, SEEK_SECONDS, seekFor));
+        tape = Math.max(0, tape + dt * (forward ? SEEK_RATE : -SEEK_RATE));
+        // The trip always runs its full course from the (re)start; a drop earlier in
+        // it replaced the progress instead of extending or ignoring it.
+        if (seekFor >= SEEK_SECONDS) stopSeek();
+      } else {
+        tape = Math.max(0, tape + dt);
       }
-      tape = Math.max(0, tape + dt * speed);
 
       const now = new Date();
+      // The lettering is derived from the same state the motion used, so it can never
+      // lag behind the transport: an aborted seek already reads PLAY this frame.
       const mode = seekFor < 0 ? 'PLAY ▶' : forward ? 'FF ▶▶' : 'REW ◀◀';
       const lines = [mode, counterOf(tape), clockOf(now), dateOf(now)];
       const key = lines.join('|');
