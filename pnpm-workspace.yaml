@@ -1,0 +1,10 @@
+packages:
+  - packages/*
+  - apps/*
+
+# The qualified SDK release still uses OmniGraph HTTP contract 0.14.
+minimumReleaseAgeExclude:
+  - '@modernrelay/omnigraph@0.17.1'
+
+allowBuilds:
+  esbuild: true
