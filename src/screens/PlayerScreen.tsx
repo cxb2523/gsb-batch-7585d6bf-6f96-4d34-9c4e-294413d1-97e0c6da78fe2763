@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   View, StyleSheet, TouchableOpacity, Text,
   ActivityIndicator, StatusBar, Animated, Image,
@@ -13,10 +13,16 @@ import { getSettings, saveSettings } from '../storage';
 import { storage } from '../storage/Storage';
 import { useTheme } from '../hooks/useTheme';
 import {AKWAM_BASE_URL, AKWAM_REFERER} from '../constants/endpoints';
-
-// ── Resume playback constants ──────────────────────────────────────────────
-const RESUME_PREFIX = 'resume:';
-const RESUME_THRESHOLD = 0.95; // Don't resume if past 95% of duration
+import {
+  AUTO_QUALITY_OPTION,
+  RESUME_THRESHOLD,
+  buildResumeKey,
+  decideResume,
+  parseM3u8Qualities,
+  QualityResolutionController,
+  SeekRestoreController,
+} from '../player';
+import type { QualityLevel, QualityOption } from '../player';
 
 // ─── Orientation (no external library needed) ─────────────────────────────────
 // We use react-native's built-in Dimensions + a JS-side rotation flag.
@@ -65,88 +71,12 @@ const Orientation = {
   },
 };
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-type QualityLevel = 'auto' | string;
-
-interface QualityOption {
-  label: string;
-  value: QualityLevel;
-  resolution?: number;
-  uri?: string;
-}
-
-// ─── M3U8 parser ─────────────────────────────────────────────────────────────
-const QUALITY_TIERS = [2160, 1440, 1080, 720, 480, 360, 240];
-
-const snapToTier = (h: number): number => {
-  let closest = QUALITY_TIERS[0];
-  let minDiff = Math.abs(h - closest);
-  for (const tier of QUALITY_TIERS) {
-    const diff = Math.abs(h - tier);
-    if (diff < minDiff) { minDiff = diff; closest = tier; }
-  }
-  return closest;
-};
-
-const resolveUrl = (base: string, child: string): string => {
-  if (child.startsWith('http')) return child;
-  const baseDir = base.substring(0, base.lastIndexOf('/') + 1);
-  return baseDir + child;
-};
-
-const parseM3u8Qualities = async (m3u8Url: string): Promise<QualityOption[]> => {
-  try {
-    const res = await fetch(m3u8Url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-    const text = await res.text();
-
-    if (!text.includes('#EXT-X-STREAM-INF')) {
-      return [{ label: 'Auto', value: 'auto' }];
-    }
-
-    const seen = new Map<number, QualityOption>();
-    const lines = text.split('\n');
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
-
-      let childUri = '';
-      for (let j = i + 1; j < lines.length; j++) {
-        const next = lines[j].trim();
-        if (next && !next.startsWith('#')) { childUri = next; break; }
-      }
-
-      let height = 0;
-      const resMatch = line.match(/RESOLUTION=(\d+)x(\d+)/i);
-      if (resMatch) {
-        height = snapToTier(parseInt(resMatch[2], 10));
-      } else {
-        const bwMatch = line.match(/BANDWIDTH=(\d+)/i);
-        if (bwMatch) {
-          const bw = parseInt(bwMatch[1], 10);
-          if      (bw >= 4_000_000) height = 1080;
-          else if (bw >= 2_000_000) height = 720;
-          else if (bw >= 800_000)   height = 480;
-          else                      height = 360;
-        }
-      }
-
-      if (height && !seen.has(height)) {
-        seen.set(height, {
-          label: `${height}p`,
-          value: String(height),
-          resolution: height,
-          uri: childUri ? resolveUrl(m3u8Url, childUri) : undefined,
-        });
-      }
-    }
-
-    const sorted = Array.from(seen.values()).sort((a, b) => (b.resolution ?? 0) - (a.resolution ?? 0));
-    return [{ label: 'Auto', value: 'auto' }, ...sorted];
-  } catch {
-    return [{ label: 'Auto', value: 'auto' }];
-  }
-};
+// QualityLevel / QualityOption and parseM3u8Qualities now live in
+// ../player (source-scoped, race-safe, unit-testable). They are imported
+// above and re-exported here for any consumer that imported them from this
+// screen.
+export type { QualityLevel, QualityOption };
+export { parseM3u8Qualities } from '../player';
 
 const VOLUME_OPTIONS = [
   { label: '🔇  Mute',  value: 0   },
@@ -172,9 +102,15 @@ export const PlayerScreen: React.FC = () => {
   const { colors }   = useTheme();
   const route        = useRoute<any>();
   const navigation   = useNavigation<any>();
-  const { url, title, servers: serversParam } = route.params || {};
+  const { url, title, servers: serversParam, contentId, initialServerIdx, serverIndex } = route.params || {};
   const servers: string[] = serversParam?.length > 0 ? serversParam : (url ? [url] : []);
-  const [activeServerIdx, setActiveServerIdx] = useState(0);
+  // Optional deep-link into a specific server (e.g. verification harnesses or
+  // a future "play on server 2" entry). Clamped to the available list.
+  const initialServerIndex = (() => {
+    const wanted = Number(initialServerIdx ?? serverIndex ?? 0);
+    return Number.isInteger(wanted) && wanted >= 0 && wanted < servers.length ? wanted : 0;
+  })();
+  const [activeServerIdx, setActiveServerIdx] = useState(initialServerIndex);
   const [showServerPicker, setShowServerPicker] = useState(false);
   const { t, i18n }  = useTranslation();
   const insets       = useSafeAreaInsets();
@@ -271,9 +207,89 @@ export const PlayerScreen: React.FC = () => {
   const [showControls, setShowControls] = useState(true);
   const [error, setError]               = useState<string | null>(null);
 
+  // ── Canonical playback position (updated by every progress event) ────────
+  // Kept in a ref so async callbacks (quality parse resolution, timers,
+  // unmount flush) always read the freshest time without re-subscribing.
+  const latestPositionRef = useRef({ currentTime: 0, duration: 0 });
+
+  // ── Cross-reload seek restoration ────────────────────────────────────────
+  // The controller stays armed across the whole master→child reload cascade
+  // (quality pick + parse-driven saved-preference apply + server switch all
+  // can each trigger a reload). It disarms only once progress reaches target.
+  const seekRestoreRef = useRef<SeekRestoreController | null>(null);
+  if (seekRestoreRef.current === null) seekRestoreRef.current = new SeekRestoreController();
+  const restoreSeekTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const restoreSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastReassertAtRef = useRef(0);
+
+  const clearRestoreSeekTimers = useCallback(() => {
+    restoreSeekTimersRef.current.forEach((id) => clearTimeout(id));
+    restoreSeekTimersRef.current = [];
+  }, []);
+
+  const clearRestoreSafetyTimer = useCallback(() => {
+    if (restoreSafetyTimerRef.current) {
+      clearTimeout(restoreSafetyTimerRef.current);
+      restoreSafetyTimerRef.current = null;
+    }
+  }, []);
+
+  /**
+   * Re-assert the pending seek on a freshly loaded source. Called from
+   * `onLoad` for every reload in a switch cascade. Optimistically pins the
+   * visible time to the switch point so the progress bar never flashes 0.
+   * Several staggered seeks cover HLS sources whose seekable window /
+   * decoder isn't ready on the first tick.
+   */
+  const scheduleRestoreSeek = useCallback((target: number) => {
+    setCurrentTime(target);
+    latestPositionRef.current.currentTime = target;
+    clearRestoreSeekTimers();
+    for (const delay of [0, 150, 450]) {
+      const id = setTimeout(() => {
+        try { videoRef.current?.seek(target); } catch (_) {}
+      }, delay);
+      restoreSeekTimersRef.current.push(id);
+    }
+  }, [clearRestoreSeekTimers]);
+
+  /**
+   * Arm a position restore.
+   * @param time      position to return to after the reload(s)
+   * @param immediate true when the video is already loaded and no new
+   *                  `onLoad` is coming (resume-prompt confirm / same-URI tap)
+   */
+  const beginSeekRestore = useCallback((time: number, immediate: boolean) => {
+    const t = Number.isFinite(time) ? Math.max(0, time as number) : 0;
+    const controller = seekRestoreRef.current!;
+    controller.arm(t);
+    if (immediate) controller.markReady();
+    clearRestoreSafetyTimer();
+    // Safety release: if the seek never confirms (e.g. a non-seekable live
+    // stream), stop holding the UI after 15s and let normal progress resume.
+    restoreSafetyTimerRef.current = setTimeout(() => {
+      controller.cancel();
+      clearRestoreSeekTimers();
+      restoreSafetyTimerRef.current = null;
+    }, 15000);
+    if (immediate) scheduleRestoreSeek(t);
+  }, [clearRestoreSafetyTimer, clearRestoreSeekTimers, scheduleRestoreSeek]);
+
+  /** User took manual control / playback ended — drop any pending restore. */
+  const disarmSeekRestore = useCallback(() => {
+    seekRestoreRef.current?.cancel();
+    clearRestoreSeekTimers();
+    clearRestoreSafetyTimer();
+  }, [clearRestoreSeekTimers, clearRestoreSafetyTimer]);
+
+  useEffect(() => () => {
+    clearRestoreSeekTimers();
+    clearRestoreSafetyTimer();
+  }, [clearRestoreSeekTimers, clearRestoreSafetyTimer]);
+
   // ── Quality ───────────────────────────────────────────────────────────────
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>([
-    { label: 'Auto', value: 'auto' },
+    AUTO_QUALITY_OPTION,
   ]);
 
   // qualityLevel = what the USER has chosen (or 'auto')
@@ -282,6 +298,32 @@ export const PlayerScreen: React.FC = () => {
   const [qualityLevel, setQualityLevel] = useState<QualityLevel>('auto');
   const activeServerUrl = servers[activeServerIdx] ?? url;
   const [activeUri, setActiveUri]       = useState<string>(activeServerUrl);
+  // Mirror of activeUri readable inside async resolution callbacks.
+  const activeUriRef = useRef(activeUri);
+  activeUriRef.current = activeUri;
+
+  // Resume identity for the CURRENT server/source. Keyed by the server/master
+  // URL — NOT activeUri (which swaps to a variant child on quality change) —
+  // so quality switches share one record while different servers / episodes /
+  // sources get isolated records.
+  const resumeKey = useMemo(
+    () => buildResumeKey({ title, sourceUrl: activeServerUrl, contentId }),
+    [title, activeServerUrl, contentId],
+  );
+  // Mirror the derived identity into refs during render so every async save
+  // (interval / unmount flush / switch flush) always writes the ACTIVE
+  // source's key, even in the gap before effects run.
+  const resumeKeyRef = useRef(resumeKey);
+  const sourceUrlRef = useRef(activeServerUrl);
+  resumeKeyRef.current = resumeKey;
+  sourceUrlRef.current = activeServerUrl;
+
+  // Stale-request-safe quality resolution (one controller per screen).
+  const qualityControllerRef = useRef<QualityResolutionController | null>(null);
+  if (qualityControllerRef.current === null) {
+    qualityControllerRef.current = new QualityResolutionController();
+  }
+  useEffect(() => () => qualityControllerRef.current?.dispose(), []);
 
   /**
    * Central function that BOTH sets the displayed badge AND actually applies
@@ -304,30 +346,60 @@ export const PlayerScreen: React.FC = () => {
     // If no child URI, selectedVideoTrack (derived below) handles it
   }, []);
 
-  // Reset when server changes
-  useEffect(() => {
-    setActiveUri(activeServerUrl);
-    setQualityLevel('auto');
-    setQualityOptions([{ label: 'Auto', value: 'auto' }]);
-  }, [activeServerIdx]);
+  /** The URI applying `quality` would feed to <Video> (used to detect reloads). */
+  const resolveQualityUri = useCallback(
+    (quality: QualityLevel, opts: QualityOption[], masterUrl: string): string => {
+      if (quality === 'auto') return masterUrl;
+      const opt = opts.find(o => o.value === quality);
+      return opt?.uri ?? activeUri;
+    },
+    [activeUri],
+  );
 
-  // Parse qualities on mount / server change, then auto-apply saved preference
+  // Parse qualities on mount / server change, then auto-apply saved preference.
+  // The synchronous reset at the top ensures a freshly selected server never
+  // inherits the previous server's options/URI; the controller discards late
+  // results from superseded requests (fast server switching).
   useEffect(() => {
-    if (!activeServerUrl) return;
-    if (!activeServerUrl.includes('.m3u8')) {
-      setQualityOptions([{ label: 'Auto', value: 'auto' }]);
-      applyQuality('auto', [], activeServerUrl);
+    const serverUrl = activeServerUrl;
+    if (!serverUrl) return;
+
+    setQualityLevel('auto');
+    setQualityOptions([AUTO_QUALITY_OPTION]);
+    setActiveUri(serverUrl);
+
+    if (!serverUrl.includes('.m3u8')) {
+      // Direct mp4 / local file — no master playlist to parse.
       return;
     }
-    parseM3u8Qualities(activeServerUrl).then(opts => {
-      setQualityOptions(opts);
-      const s = getSettings();
-      const saved = s.playerQuality || s.qualityPreference || 'auto';
-      const exists = opts.some(o => o.value === saved);
-      // FIX: applyQuality now ALSO swaps the URI, not just the badge
-      applyQuality(exists ? saved : 'auto', opts, activeServerUrl);
+
+    const cancelResolution = qualityControllerRef.current!.resolve(serverUrl, {
+      parse: (u, signal) => parseM3u8Qualities(u, { signal }),
+      getSavedQuality: () => {
+        const s = getSettings();
+        return (s.playerQuality || s.qualityPreference || 'auto') as QualityLevel;
+      },
+      onOutcome: ({ options, quality, masterUrl }) => {
+        // The parse-driven apply can itself swap master→child (a second
+        // reload in the switch cascade). Detect whether it will change the
+        // fed URI and anchor the restore to the freshest position so the
+        // swap never resets the clock — even if an earlier restore on the
+        // master already confirmed.
+        const nextUri = quality === 'auto'
+          ? masterUrl
+          : (options.find((o) => o.value === quality)?.uri ?? activeUriRef.current);
+        if (nextUri !== activeUriRef.current) {
+          if (!seekRestoreRef.current!.isArmed) {
+            const t = latestPositionRef.current.currentTime || 0;
+            if (t > 0) beginSeekRestore(t, false);
+          }
+        }
+        setQualityOptions(options);
+        applyQuality(quality, options, masterUrl);
+      },
     });
-  }, [activeServerUrl]);
+    return cancelResolution;
+  }, [activeServerUrl, applyQuality, beginSeekRestore]);
 
   // selectedVideoTrack — only used when a child URI is NOT available
   const selectedVideoTrack = (() => {
@@ -346,27 +418,44 @@ export const PlayerScreen: React.FC = () => {
   const [showSpeedPicker, setShowSpeedPicker]     = useState(false);
   const videoPropVolume = volumePct / 100;
 
-  // ── Seek-after-load ref ───────────────────────────────────────────────────
-  const seekAfterLoadRef = useRef<number | null>(null);
-
-  // ── Resume playback ──────────────────────────────────────────────────────
-  const latestPositionRef = useRef({ currentTime: 0, duration: 0 });
+  // ── Resume playback (records are scoped to title + source server) ────────
   const hasResumedRef = useRef(false);
   const [showResumePrompt, setShowResumePrompt] = useState(false);
   const [resumePosition, setResumePosition] = useState(0);
   const [showResumeToast, setShowResumeToast] = useState(false);
   const resumeToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  /** Delete the resume record belonging to the currently active source. */
+  const clearResumeRecord = useCallback(() => {
+    storage.delete(resumeKeyRef.current);
+  }, []);
+
+  /**
+   * Persist the current position under the ACTIVE source's key.
+   * Near/at-end positions clear the record instead of writing one — this is
+   * the "finished / 95%+ → no resume next time" behaviour, now enforced at
+   * save time as well as on the next load's threshold check.
+   */
   const saveResumePosition = useCallback(() => {
     const { currentTime: ct, duration: dur } = latestPositionRef.current;
-    if (dur > 0 && ct > 5) {
-      storage.set(RESUME_PREFIX + title, JSON.stringify({
-        position: ct, duration: dur, savedAt: Date.now(),
-      }));
+    const key = resumeKeyRef.current;
+    if (!(dur > 0) || !(ct > 5)) return;
+    if (ct / dur >= RESUME_THRESHOLD) {
+      storage.delete(key);
+      return;
     }
+    storage.set(key, JSON.stringify({
+      position: ct,
+      duration: dur,
+      savedAt: Date.now(),
+      sourceUrl: sourceUrlRef.current,
+      title: typeof title === 'string' ? title : undefined,
+    }));
   }, [title]);
 
-  // Periodic save every 15s + final save on unmount
+  // Periodic save every 15s + final save on unmount. `saveResumePosition`
+  // reads key/position from refs, so the interval is created once and always
+  // writes to whichever source is currently active.
   useEffect(() => {
     const interval = setInterval(saveResumePosition, 15000);
     return () => {
@@ -375,6 +464,19 @@ export const PlayerScreen: React.FC = () => {
       if (resumeToastTimer.current) clearTimeout(resumeToastTimer.current);
     };
   }, [saveResumePosition]);
+
+  /** User chose "Start over" (prompt) or tapped the resume toast to restart. */
+  const restartFromBeginning = useCallback(() => {
+    setShowResumePrompt(false);
+    setShowResumeToast(false);
+    if (resumeToastTimer.current) clearTimeout(resumeToastTimer.current);
+    clearResumeRecord();
+    disarmSeekRestore();
+    latestPositionRef.current.currentTime = 0;
+    setCurrentTime(0);
+    try { videoRef.current?.seek(0); } catch (_) {}
+    setPlaying(true);
+  }, [clearResumeRecord, disarmSeekRestore]);
 
   // ── Seek bar ──────────────────────────────────────────────────────────────
   const [seekBarWidth, setSeekBarWidth] = useState(0);
@@ -412,8 +514,34 @@ export const PlayerScreen: React.FC = () => {
   };
 
   const handleProgress = (data: OnProgressData) => {
-    setCurrentTime(data.currentTime);
-    latestPositionRef.current.currentTime = data.currentTime;
+    const ct = data.currentTime;
+    const restore = seekRestoreRef.current!;
+
+    if (restore.isArmed) {
+      const target = restore.targetTime ?? ct;
+      if (restore.handleProgress(ct)) {
+        // Restore landed within tolerance — release the hold and track normally.
+        clearRestoreSafetyTimer();
+        clearRestoreSeekTimers();
+        setCurrentTime(ct);
+        latestPositionRef.current.currentTime = ct;
+        return;
+      }
+      // Right after a reload the fresh source often reports currentTime ~ 0
+      // before the restore seek takes effect. Pin the bar at the switch point
+      // and re-assert the seek (throttled) instead of letting it jump to 0.
+      setCurrentTime(target);
+      latestPositionRef.current.currentTime = target;
+      const now = Date.now();
+      if (now - lastReassertAtRef.current > 500) {
+        lastReassertAtRef.current = now;
+        try { videoRef.current?.seek(target); } catch (_) {}
+      }
+      return;
+    }
+
+    setCurrentTime(ct);
+    latestPositionRef.current.currentTime = ct;
   };
 
   const handleLoad = (meta: any) => {
@@ -422,51 +550,56 @@ export const PlayerScreen: React.FC = () => {
     showControlsTemporarily();
     latestPositionRef.current.duration = meta.duration;
 
-    // ── Resume position check (first load only, not quality-switch reloads) ──
+    // ── Resume position check (first load of this screen only) ─────────────
+    // Reads the record scoped to the CURRENT title + server/source, so a
+    // position saved under another server or another episode never leaks in.
     if (!hasResumedRef.current) {
       hasResumedRef.current = true;
-      const key = RESUME_PREFIX + title;
-      const saved = storage.getString(key);
-      if (saved) {
-        try {
-          const { position, duration: savedDuration } = JSON.parse(saved);
-          if (savedDuration > 0 && position > 5) {
-            const ratio = position / savedDuration;
-            if (ratio < RESUME_THRESHOLD) {
-              const settings = getSettings();
-              if (settings.askBeforeResume) {
-                // Show prompt — pause until user decides
-                setResumePosition(position);
-                setShowResumePrompt(true);
-                setPlaying(false);
-              } else {
-                // Auto-resume + toast
-                seekAfterLoadRef.current = position;
-                setResumePosition(position);
-                setShowResumeToast(true);
-                resumeToastTimer.current = setTimeout(() => setShowResumeToast(false), 4000);
-              }
-            } else {
-              // Past 95% — delete saved position, start from beginning
-              storage.delete(key);
-            }
-          }
-        } catch {}
+      const key = resumeKeyRef.current;
+      const decision = decideResume(storage.getString(key));
+      if (decision.kind === 'discard') {
+        // At/ past 95% of the saved duration — clear and start from beginning.
+        storage.delete(key);
+      } else if (decision.kind === 'resume') {
+        const position = decision.position;
+        const settings = getSettings();
+        if (settings.askBeforeResume) {
+          // Prompt — stay paused until the user decides; no seek yet.
+          setResumePosition(position);
+          setShowResumePrompt(true);
+          setPlaying(false);
+        } else {
+          // Auto-resume + toast; arm the restore so this first load AND any
+          // parse-driven quality cascade land on the saved position.
+          setResumePosition(position);
+          setShowResumeToast(true);
+          if (resumeToastTimer.current) clearTimeout(resumeToastTimer.current);
+          resumeToastTimer.current = setTimeout(() => setShowResumeToast(false), 4000);
+          beginSeekRestore(position, false);
+        }
       }
     }
 
-    // Existing seek-after-load logic (handles both quality-switch + resume)
-    if (seekAfterLoadRef.current !== null) {
-      const target = seekAfterLoadRef.current;
-      seekAfterLoadRef.current = null;
-      setTimeout(() => {
-        videoRef.current?.seek(target);
-        setCurrentTime(target);
-      }, 100);
+    // Re-apply the pending restore on EVERY load in the switch cascade
+    // (quality change / server switch / auto-resume). The controller keeps
+    // the target armed until progress confirms the arrival.
+    const restoreTarget = seekRestoreRef.current!.handleLoad();
+    if (restoreTarget !== null) {
+      scheduleRestoreSeek(restoreTarget);
     }
   };
   const handleBuffer  = (data: OnBufferData) => setBuffering(data.isBuffering);
-  const handleEnd     = () => { setPlaying(false); setShowControls(true); };
+  const handleEnd     = () => {
+    setPlaying(false);
+    setShowControls(true);
+    // Playback finished: release any restore and clear THIS source's resume
+    // record so the next entry starts from the top (end/near-end clearing
+    // behaviour is preserved).
+    disarmSeekRestore();
+    clearResumeRecord();
+    latestPositionRef.current.currentTime =
+      latestPositionRef.current.duration || latestPositionRef.current.currentTime;
+  };
   const handleError   = (err: any) => {
     console.error('[Player] Video error:', err?.error?.errorString || err?.error || err);
     setError(t('video_unavailable'));
@@ -489,8 +622,11 @@ export const PlayerScreen: React.FC = () => {
     if (seekBarWidth === 0) return;
     const relativeX = Math.max(0, Math.min(pageX - seekBarX, seekBarWidth));
     const seekTime  = (relativeX / seekBarWidth) * duration;
+    // User took manual control — stop any cross-reload restore from fighting it.
+    disarmSeekRestore();
     videoRef.current?.seek(Math.min(Math.max(seekTime, 0), duration));
     setCurrentTime(seekTime);
+    latestPositionRef.current.currentTime = seekTime;
   };
 
   const handleSeekBarLayout = () => {
@@ -502,8 +638,10 @@ export const PlayerScreen: React.FC = () => {
 
   const seekBy = (seconds: number) => {
     const newTime = Math.max(0, Math.min(currentTime + seconds, duration));
+    disarmSeekRestore();
     videoRef.current?.seek(newTime);
     setCurrentTime(newTime);
+    latestPositionRef.current.currentTime = newTime;
     if (seconds < 0) {
       setSeekingBackward(true);
       setTimeout(() => setSeekingBackward(false), 400);
@@ -515,7 +653,18 @@ export const PlayerScreen: React.FC = () => {
 
   // ── Quality picker handler ─────────────────────────────────────────────────
   const handleQualityChange = (quality: QualityLevel) => {
-    seekAfterLoadRef.current = currentTime;
+    // Anchor to the freshest known playback time (the progress ref, not the
+    // rendered state which can lag a tick).
+    const t = latestPositionRef.current.currentTime || currentTime || 0;
+    const nextUri = resolveQualityUri(quality, qualityOptions, activeServerUrl);
+    if (nextUri === activeUri) {
+      // No source swap (same URI or track-only selection): seek immediately.
+      beginSeekRestore(t, true);
+    } else {
+      // Master→child (or child→another child) swap: arm before the reload so
+      // every subsequent onLoad in the cascade re-asserts the same moment.
+      beginSeekRestore(t, false);
+    }
     applyQuality(quality, qualityOptions, activeServerUrl);
     setShowQualityPicker(false);
     showControlsTemporarily();
@@ -818,7 +967,21 @@ export const PlayerScreen: React.FC = () => {
                 key={idx}
                 style={[styles.modalOption, { borderBottomColor: colors.border }]}
                 onPress={() => {
-                  seekAfterLoadRef.current = currentTime;
+                  if (idx === activeServerIdx) {
+                    setShowServerPicker(false);
+                    return;
+                  }
+                  // Flush the OUTGOING source's position into its own
+                  // source-scoped key while resumeKeyRef still points at it.
+                  saveResumePosition();
+                  // Carry the current playback moment across the server reload
+                  // (and the parse-driven quality cascade that follows).
+                  const t = latestPositionRef.current.currentTime || currentTime || 0;
+                  if (serverUrl === activeServerUrl) {
+                    beginSeekRestore(t, true);
+                  } else {
+                    beginSeekRestore(t, false);
+                  }
                   setActiveServerIdx(idx);
                   setShowServerPicker(false);
                   showControlsTemporarily();
@@ -845,11 +1008,7 @@ export const PlayerScreen: React.FC = () => {
             <View style={styles.resumeActions}>
               <TouchableOpacity
                 style={styles.resumeBtnSecondary}
-                onPress={() => {
-                  setShowResumePrompt(false);
-                  setPlaying(true);
-                  storage.delete(RESUME_PREFIX + title);
-                }}
+                onPress={restartFromBeginning}
               >
                 <Text style={styles.resumeBtnTextSecondary}>{t('start_over')}</Text>
               </TouchableOpacity>
@@ -857,8 +1016,9 @@ export const PlayerScreen: React.FC = () => {
                 style={styles.resumeBtnPrimary}
                 onPress={() => {
                   setShowResumePrompt(false);
-                  videoRef.current?.seek(resumePosition);
-                  setCurrentTime(resumePosition);
+                  // The video is already loaded and paused; seek immediately
+                  // with retry/hold protection, then start playback.
+                  beginSeekRestore(resumePosition, true);
                   setPlaying(true);
                 }}
               >
@@ -874,13 +1034,7 @@ export const PlayerScreen: React.FC = () => {
         <TouchableOpacity
           style={styles.resumeToast}
           activeOpacity={0.8}
-          onPress={() => {
-            setShowResumeToast(false);
-            if (resumeToastTimer.current) clearTimeout(resumeToastTimer.current);
-            videoRef.current?.seek(0);
-            setCurrentTime(0);
-            storage.delete(RESUME_PREFIX + title);
-          }}
+          onPress={restartFromBeginning}
         >
           <Text style={styles.resumeToastText}>
             {t('resume_toast', { time: formatTime(resumePosition) })}
