@@ -201,8 +201,9 @@ def _load_scene_script(req: SceneExportRequest) -> str:
         "load_scene", "subcarrier_frequencies",
     ] + material_imports
 
-    # Defaults are used only for previewing a scene with no device on one side.
-    # Every actual solve uses one of the exact compatible groups below.
+    # Preview defaults for a geometry-only scene: Sionna's arrays are scene-wide
+    # and the scene stays previewable without inventing a device. Every actual
+    # solve uses one of the exact compatible groups below.
     tx_size = tuple(txs[0].antennaArraySize) if txs else (8, 8)
     rx_size = tuple(rxs[0].antennaArraySize) if rxs else (1, 1)
 
@@ -321,6 +322,13 @@ def _load_scene_script(req: SceneExportRequest) -> str:
         "        tau=tau,",
         "        h=h,",
         "        frequencies=frequencies,",
+        f"        carrier_frequency=np.asarray({float(req.freqGhz)!r}e9, dtype=float),",
+        f"        subcarrier_spacing=np.asarray({float(req.subcarrierSpacing)!r}, dtype=float),",
+        "        # The tensor's device axes are ordered like these arrays. The",
+        "        # global indices let every entry be looked up in the full export",
+        "        # device table (TX_SPECS / RX_SPECS), so groups never drift.",
+        "        tx_indices=np.asarray(tx_indices, dtype=int),",
+        "        rx_indices=np.asarray(rx_indices, dtype=int),",
         "        tx_ids=np.asarray([TX_SPECS[i]['id'] for i in tx_indices]),",
         "        rx_ids=np.asarray([RX_SPECS[i]['id'] for i in rx_indices]),",
         "        tx_positions=np.asarray([TX_SPECS[i]['position'] for i in tx_indices]),",
@@ -339,15 +347,33 @@ def _load_scene_script(req: SceneExportRequest) -> str:
         "    for channel_group in CHANNEL_GROUPS:",
         "        paths = _solve_group(channel_group)",
         "else:",
-        "    # Geometry and any present devices remain inspectable, but no fake",
-        "    # counterpart is invented and PathSolver is not called.",
+        "    # No solve is attempted: a one-sided or geometry-only export cannot",
+        "    # form a Tx→Rx link. Present devices are still loaded so the scene",
+        "    # stays inspectable, but the missing side is never fabricated — no",
+        "    # receiver is invented for a Tx-only export (or vice versa).",
+        "    _clear_devices()",
+        "    _add_devices(range(len(TX_SPECS)), range(len(RX_SPECS)))",
         f"    scene.tx_array = _planar_array({list(tx_size)!r}, "
         f"{opts.txPattern!r}, {opts.txPolarization!r})",
         f"    scene.rx_array = _planar_array({list(rx_size)!r}, "
         f"{opts.rxPattern!r}, {opts.rxPolarization!r})",
-        "    _clear_devices()",
-        "    _add_devices(range(len(TX_SPECS)), range(len(RX_SPECS)))",
         '    print("No CIR/CFR generated: at least one Tx and one Rx are required.")',
+        *(
+            [
+                '    print("  Tx-only export: the scene has no receivers, so no '
+                'channel was solved.")',
+            ]
+            if tx_specs and not rx_specs
+            else []
+        ),
+        *(
+            [
+                '    print("  Rx-only export: the scene has no transmitters, so no '
+                'channel was solved.")',
+            ]
+            if rx_specs and not tx_specs
+            else []
+        ),
         "",
     ]
     return "\n".join(body)
@@ -440,8 +466,11 @@ because a scene has one shared Tx array and one shared Rx array. The script
 therefore groups devices by exact Tx/Rx array size and writes one tensor per
 compatible combination under `channels/`. Together, those files cover every
 Tx×Rx pair without replacing or padding any antenna array. Each NPZ includes
-`tx_ids`, `rx_ids`, positions, array sizes, and `tx_power_dbm`; `manifest.json`
-maps every group to its output file.
+`a`, `tau`, `h`, `frequencies`, `carrier_frequency`, `subcarrier_spacing`,
+`tx_ids`, `rx_ids`, the global `tx_indices`/`rx_indices` (so a group's device
+axes map back to the export's device table without drift), positions, per-Tx
+powers, and the group's Tx/Rx array sizes; `manifest.json` maps every group to
+its output file.
 
 ## Notes
 
