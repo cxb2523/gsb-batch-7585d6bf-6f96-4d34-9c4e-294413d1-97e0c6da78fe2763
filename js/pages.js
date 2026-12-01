@@ -697,5 +697,7 @@ export const pages = {
   search: searchPage,
   genre: genrePage,
   watch: watchPage,
+  // The offline audio-version sample mounts the same player layer; main.js rewrites the route to watch.
+  sample: watchPage,
   activity: activityPage,
 };

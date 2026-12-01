@@ -4,11 +4,13 @@
 import { esc, icon, titleOf, tint, wideStill, overlay, toast, cleanDesc, poster } from './util.js';
 import { media, remember, rateBox } from './components.js';
 import { detail } from './api.js';
-import { sourceFor, episodeList, airedCount, playable } from './sources.js';
+import { sourceFor, episodeList, airedCount, playable, ownedEditions } from './sources.js';
 import { saveProgress, episodeState, titleState, resumePoint, DONE_AT } from './history.js';
 import { recommend } from './recs.js';
 import { leaveWatch, watchHref, takeWatchOrigin } from './nav.js';
-import { prefetchStream, startEstimate, rememberBandwidth, warmedBitrate, fastStartIndex, codecReady, playbackUrl, ensureBandwidth } from './prefetch.js';
+import { prefetchStream, startEstimate, rememberBandwidth, warmedBitrate, fastStartIndex, codecReady, playbackUrl, ensureBandwidth, invalidateWarm } from './prefetch.js';
+import { EditionController, editionLabel, defaultSubLang } from './edition.js';
+import { isSampleTitle, sampleMedia, sampleEpisodeList, sampleHlsReady } from './sample.js';
 
 /* ---------- hls.js (loaded on demand, pinned + integrity-checked) ---------- */
 
@@ -30,6 +32,11 @@ function loadHls() {
     };
     document.head.append(s);
   }));
+}
+// The offline sample installs a local hls.js-compatible engine instead of pulling the CDN build.
+async function engineFor({ sample = false } = {}) {
+  if (sample) return sampleHlsReady();
+  return loadHls();
 }
 export const preloadPlayer = () => loadHls().catch(() => {});
 
@@ -187,6 +194,17 @@ export function watchPage(view, ctx, route) {
     subsKey: null,
     ended: false,
   };
+
+  // The single source of truth for the audio version ('sub' | 'dub'). S.edition below is only a mirror used
+  // by the render layer; every change goes through this controller so races can be token-checked centrally.
+  const editions = new EditionController({ getPref: prefs.get, setPref: prefs.set });
+  Object.defineProperty(S, 'edition', {
+    get: () => editions.current,
+    enumerable: true,
+    configurable: true,
+  });
+  // The cache/warm key for the episode currently loaded; both caches are isolated by it in addition to edition.
+  const epKey = () => `${S.id}:${S.ep}`;
 
   /* ---------- YORU Clarity: GPU upscale + adaptive sharpen + optional Motion 60 ---------- */
   // A 3.5 Mbps 1080p source scaled by the browser is soft. This renders the decoded frame through a WebGL2
@@ -405,6 +423,7 @@ void main(){
   ctx.cleanups.push(() => {
     persist(true); // never drop the final position to the save throttle
     S.token++;
+    editions.cancel(); // any edition switch still resolving must die with the player
     teardown();
     destroyPreview();
     popLayer();
@@ -426,59 +445,61 @@ void main(){
     const tok = ++S.token;
     persist(true);
     teardown();
-    Object.assign(S, { id, ep: ep || 1, nextDismissed: false, ended: false, src: null, next: null });
+    // A new episode load invalidates every in-flight edition switch and any warm-up aimed at another episode.
+    editions.beginLoad(prefs.get('edition'));
+    invalidateWarm({ key: `${id}:${ep || 1}` });
+    Object.assign(S, { id, ep: ep || 1, nextDismissed: false, ended: false, src: null, next: null, subsKey: null });
     el.dataset.state = 'loading';
     closePanel();
     closeSheet();
 
-    let m = media.get(id) || titleState(id)?.m || null;
+    const sample = isSampleTitle(id);
+    let m = sample ? sampleMedia(id) : media.get(id) || titleState(id)?.m || null;
     if (m) paintMeta(m, ep || resumePoint(m).ep);
 
     let full = null;
-    try {
-      full = await detail(id);
-    } catch {
-      if (!m) return fail('We couldn’t load this title. Check your connection and try again.', true);
-    }
-    if (tok !== S.token) return;
-    if (full) {
-      if (full.isAdult) return back();
-      remember([full]);
-      m = media.get(id);
+    if (!sample) {
+      try {
+        full = await detail(id);
+      } catch {
+        if (!m) return fail('We couldn’t load this title. Check your connection and try again.', true);
+      }
+      if (tok !== S.token) return;
+      if (full) {
+        if (full.isAdult) return back();
+        remember([full]);
+        m = media.get(id);
+      }
+    } else {
+      remember([m]);
+      full = m;
     }
     if (!ep) {
-      ep = resumePoint(m).ep;
+      ep = sample ? 1 : resumePoint(m).ep;
       history.replaceState(history.state, '', watchHref(id, ep));
     }
-    Object.assign(S, { m, full, ep, eps: episodeList(m, full) });
-    S.edition = prefs.get('edition') === 'dub' ? 'dub' : 'sub';
+    Object.assign(S, { m, full, ep, eps: sample ? sampleEpisodeList(m) : episodeList(m, full) });
+    invalidateWarm({ key: epKey() });
     // Measure the path while the stream resolves, so the very first episode opens on the right rung.
     const measured = ensureBandwidth();
-    S.src = await sourceFor(m, ep, S.edition);
+    S.src = await sourceFor(m, ep, editions.current);
     if (tok !== S.token) return;
-    if (!S.src && S.edition === 'dub') {
-      // The viewer prefers dubs, but this episode has none: keep them watching rather than bounce them.
-      S.edition = 'sub';
-      prefs.set('edition', 'sub');
+    if (!S.src && editions.current === 'dub') {
+      // The viewer prefers dubs, but this episode has none: keep them watching on the sub version rather
+      // than bounce them, and make the fallback the single source of truth for everything downstream.
       S.src = await sourceFor(m, ep, 'sub');
       if (tok !== S.token) return;
-      if (S.src) pill('English dub isn’t available — playing subtitled.');
+      if (S.src) {
+        editions.init('sub');
+        prefs.set('edition', 'sub');
+        pill('English dub isn’t available — playing subtitled.');
+      }
     }
     if (!S.src) return fail(airedCount(m) ? 'This episode isn’t available to stream yet.' : 'This title hasn’t premiered yet.', false);
     await measured;
     if (tok !== S.token) return;
     S.next = nextTarget();
-    // Warm the next episode's first segment while this one plays. Auto-advance then starts from cache;
-    // one segment is a few MB, and Save-Data users are left alone.
-    if (S.next && !navigator.connection?.saveData) {
-      const warm = () => {
-        sourceFor(S.next.m, S.next.ep, S.edition)
-          .then((src) => src && prefetchStream(playbackUrl(src), { segments: 1 }))
-          .catch(() => {});
-      };
-      if (window.requestIdleCallback) requestIdleCallback(warm, { timeout: 8000 });
-      else setTimeout(warm, 8000);
-    }
+    armNextWarm();
     paintMeta(m, ep);
     setMediaSession();
 
@@ -626,7 +647,7 @@ void main(){
     if (src.type === 'hls' && !nativeOnly) {
       let Hls;
       try {
-        Hls = await loadHls();
+        Hls = await engineFor({ sample: isSampleTitle(S.id) || src._sample });
       } catch {
         if (tok === S.token) fail('The player couldn’t start. Check your connection and try again.', true);
         return;
@@ -675,7 +696,7 @@ void main(){
           // Start sharp *and* fast: at the rendition a prefetch already cached, otherwise at the best one whose first
           // segment arrives in ~1 s; ABR climbs from there.
           const rates = hls.levels.map((l) => l.bitrate);
-          const cached = warmedBitrate(url, start || 0);
+          const cached = warmedBitrate(url, start || 0, { edition: editions.current, key: epKey() });
           let idx = cached ? rates.findIndex((b) => b === cached) : -1;
           if (idx < 0 && rates.length > 1) idx = fastStartIndex(rates, src.segment || 6);
           // Never start above what this screen will be capped to (the first segment is the latency-critical one).
@@ -778,6 +799,23 @@ void main(){
     } else S.chain = 0;
     persist();
     location.replace(watchHref(target.id, target.ep));
+  }
+
+  // Warm the *next* episode under the edition currently playing. The warm result is tagged with both the
+  // episode key and the edition, so switching versions or jumping episodes invalidates it instead of letting
+  // an old, mismatched prefetch feed the start-level choice.
+  function armNextWarm() {
+    const n = S.next;
+    if (!n || navigator.connection?.saveData) return;
+    const edition = editions.current;
+    const key = `${n.id}:${n.ep}`;
+    const warm = () => {
+      sourceFor(n.m, n.ep, edition)
+        .then((src) => src && prefetchStream(playbackUrl(src), { segments: 1, edition, key }))
+        .catch(() => {});
+    };
+    if (window.requestIdleCallback) requestIdleCallback(warm, { timeout: 8000 });
+    else setTimeout(warm, 8000);
   }
 
   /* ---------- Painting ---------- */
@@ -891,9 +929,12 @@ void main(){
   function showNext() {
     if (S.countdown) return;
     const n = S.next;
-    // While the credits roll, warm the next episode so auto-advance starts from cache.
-    sourceFor(n.m, n.ep, S.edition)
-      .then((src) => src && prefetchStream(playbackUrl(src)))
+    // While the credits roll, warm the next episode in the edition currently playing so auto-advance starts
+    // from cache. Tagged with the next episode's key + edition; a switch before the jump invalidates it.
+    const edition = editions.current;
+    const key = `${n.id}:${n.ep}`;
+    sourceFor(n.m, n.ep, edition)
+      .then((src) => src && prefetchStream(playbackUrl(src), { edition, key }))
       .catch(() => {});
     const card = q('.wp-next');
     q('.wp-next-k').textContent = n.kind;
@@ -1059,7 +1100,9 @@ void main(){
   }
 
   function pickDefaultSubs() {
-    const want = prefs.get('subs');
+    // The default language is recomputed per edition: dubs open with English subs, subbed streams with the
+    // viewer's saved language. Recomputed on every attach, so a version switch never keeps a stale language.
+    const want = defaultSubLang(editions.current, prefs.get('subs'));
     const opts = subOptions();
     if (!opts.length) return;
     const pick = want === 'off' ? null : opts.find((o) => lang2(o.lang) === want) || opts.find((o) => lang2(o.lang) === 'en');
@@ -1118,46 +1161,90 @@ void main(){
     if (remember && o) {
       const lang = lang2(o.lang);
       prefs.set('audio', lang);
+      // AniZone carries every language in one manifest; the chosen audio rendition *is* the edition there.
       if (S.src?.provider === 'anizone') {
-        const edition = lang === 'en' ? 'dub' : 'sub';
-        S.edition = edition;
-        prefs.set('edition', edition);
+        const want = lang === 'en' ? 'dub' : 'sub';
+        if (want !== editions.current) {
+          editions.init(want);
+          prefs.set('edition', want);
+          S.next = nextTarget();
+          armNextWarm();
+          setMediaSession();
+        }
       }
     }
   }
 
   // Zoko serves dub and sub as separate streams, not alternate audio renditions: switching editions means
-  // resolving the other track and re-attaching at the same position.
+  // resolving the other track and re-attaching at the same position. Owned catalogue entries with an
+  // `editions` map work the same way (this is how the offline local sample exercises version switching).
+  function editionSwitchable() {
+    if (S.src?.zoko) return true;
+    const have = ownedEditions(S.m, S.ep);
+    return have.length > 1;
+  }
+
   async function setEdition(edition) {
-    if (!S.src?.zoko || (edition !== 'sub' && edition !== 'dub') || edition === S.edition) return;
+    if (edition !== 'sub' && edition !== 'dub') return;
+    if (edition === editions.current) return;
+    if (!editionSwitchable()) {
+      pill(edition === 'dub' ? 'English dub isn’t available for this episode.' : 'Japanese audio isn’t available for this episode.');
+      renderPanel();
+      return;
+    }
     const tok = S.token;
     const wasPlaying = !v.paused;
     const wasState = el.dataset.state;
     el.dataset.state = 'loading';
-    const next = await sourceFor(S.m, S.ep, edition);
-    if (tok !== S.token) return;
-    if (!next) {
-      el.dataset.state = wasState || 'ready';
-      pill(edition === 'dub' ? 'English dub isn’t available for this episode.' : 'Japanese audio isn’t available for this episode.');
-      return;
+    el.classList.add('buffering');
+    const out = await editions.switchTo(
+      edition,
+      (want) => sourceFor(S.m, S.ep, want),
+      {
+        onBusyChange: () => {},
+        onUnavailable: (want) => {
+          // Target version missing: restore the previous edition's UI exactly, never leave a spinner up.
+          el.dataset.state = wasState || 'ready';
+          el.classList.remove('buffering');
+          pill(want === 'dub' ? 'English dub isn’t available for this episode.' : 'Japanese audio isn’t available for this episode.');
+          renderPanel();
+        },
+        onApply: async (next) => {
+          if (tok !== S.token) return;
+          const at = v.currentTime || 0;
+          S.src = next;
+          S.hevcFailed = false;
+          // Subtitles are version-specific: drop the old choice so the new edition's default is recomputed.
+          S.subsKey = null;
+          invalidateWarm({ edition }); // the warm cache from the other edition must not feed this playback
+          teardown();
+          await attach(next, at, tok);
+          if (tok !== S.token) return;
+          el.classList.remove('buffering');
+          if (wasPlaying) v.play().catch(() => {});
+          // Everything downstream is recomputed against the new edition.
+          S.next = nextTarget();
+          armNextWarm();
+          setMediaSession();
+          if (S.panel === 'audio') renderPanel();
+        },
+      }
+    );
+    if (out.stale || tok !== S.token) return; // a newer switch/episode jump won: this result is discarded
+    if (out.ok && tok === S.token) {
+      // The attach listeners set 'ready' on the first playing/canplay event; restore the pre-switch state in
+      // the meantime so a paused video never flashes a stuck spinner.
+      if (el.dataset.state === 'loading') el.dataset.state = wasState === 'loading' ? 'ready' : wasState;
+      el.classList.remove('buffering');
+      pill(`Now playing ${editionLabel(edition)}`);
     }
-    const at = v.currentTime || 0;
-    S.edition = edition;
-    prefs.set('edition', edition);
-    S.src = next;
-    S.hevcFailed = false;
-    teardown();
-    await attach(next, at, tok);
-    if (tok !== S.token) return;
-    if (wasPlaying) v.play().catch(() => {});
-    if (S.panel === 'audio') renderPanel();
   }
 
   function pickDefaultAudio() {
     const opts = audioOptions();
     // Zoko exposes one audio rendition per stream, so its edition decides the language. AniZone carries every
     // language in the same manifest; the viewer's audio choice is the edition.
-    const want = S.edition === 'dub' ? 'en' : prefs.get('audio');
+    const want = editions.current === 'dub' ? 'en' : prefs.get('audio');
     const o = opts.find((x) => lang2(x.lang) === want);
     if (o && !o.on) setAudio(o.i, false);
   }
@@ -1227,9 +1314,9 @@ void main(){
       const size = prefs.get('size');
       p.innerHTML = `<div class="wp-cols">
         <section><h3>Audio</h3><ul>${
-          S.src?.zoko
-            ? `<li><button class="wp-opt ${S.edition !== 'dub' ? 'on' : ''}" data-edition="sub">${icon('check')}Japanese · Subtitled</button></li>
-               <li><button class="wp-opt ${S.edition === 'dub' ? 'on' : ''}" data-edition="dub">${icon('check')}English · Dub</button></li>`
+          editionSwitchable()
+            ? `<li><button class="wp-opt ${editions.current !== 'dub' ? 'on' : ''}" data-edition="sub" aria-pressed="${editions.current !== 'dub'}">${icon('check')}Japanese · Subtitled</button></li>
+               <li><button class="wp-opt ${editions.current === 'dub' ? 'on' : ''}" data-edition="dub" aria-pressed="${editions.current === 'dub'}">${icon('check')}English · Dub</button></li>`
             : auds.length
               ? auds.map((o) => `<li><button class="wp-opt ${o.on ? 'on' : ''}" data-audio="${o.i}">${icon('check')}${esc(o.label)}</button></li>`).join('')
               : `<li><span class="wp-opt on">${icon('check')}Original</span></li>`
@@ -1263,6 +1350,7 @@ void main(){
 
   function ensurePreview() {
     if (S.preview || !S.src || isTouch()) return S.preview;
+    if (isSampleTitle(S.id)) return null; // the offline mock has no second decoder; skip the seek preview
     const pv = tip.querySelector('video');
     S.preview = { v: pv, want: null, busy: false };
     if (S.hls && window.Hls) {
@@ -1513,7 +1601,8 @@ void main(){
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: movie ? titleOf(S.m) : `E${S.ep} · ${S.eps.find((e) => e.n === S.ep)?.title || ''}`,
-        artist: movie ? 'YORU' : titleOf(S.m),
+        // The audio version travels with the metadata so OS-level controls never advertise the wrong track.
+        artist: movie ? editionLabel(editions.current) : `${titleOf(S.m)} — ${editionLabel(editions.current)}`,
         album: 'YORU',
         artwork: [{ src: poster(S.m), sizes: '460x650', type: 'image/jpeg' }],
       });

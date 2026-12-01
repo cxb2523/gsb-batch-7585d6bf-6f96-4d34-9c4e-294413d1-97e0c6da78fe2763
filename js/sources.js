@@ -16,6 +16,27 @@ let zokoTitles = {}; // AniList id → MAL id (0 when Zoko serves it by AniList 
 let zokoMissing = new Set(); // titles a catalogue sync confirmed Zoko does not carry
 const resolved = new Map(); // resolve key → { at, promise | data }
 
+const normTrack = (track) => (track === 'dub' ? 'dub' : 'sub');
+
+/**
+ * The cache key includes the audio edition, so the same episode in sub and dub can never share a resolution.
+ * Exported so tests (and debugging) can assert the isolation directly.
+ */
+export const resolveKey = (m, n, track) => {
+  const target = zokoId(m);
+  return target ? `${target.source}:${target.id}:${n}:${normTrack(track)}` : null;
+};
+
+/** Drop cached resolutions (e.g. after a failed prefetch invalidates an entry, or in tests). */
+export function clearSourceCache(m, n, track) {
+  if (m === undefined) return resolved.clear();
+  const k = resolveKey(m, n, track);
+  if (k) resolved.delete(k);
+}
+
+/** Test/diagnostics hook: number of live cached resolutions. */
+export const sourceCacheSize = () => resolved.size;
+
 /** Load the editorial catalogue and the Zoko availability index once at boot. */
 export async function loadCatalog() {
   const [lic, zoko] = await Promise.allSettled([
@@ -80,13 +101,45 @@ function zokoId(m) {
 }
 
 /**
- * Resolve the stream for an episode. `track` is Zoko's audio edition: sub (Japanese + subtitles),
+ * Pick the owned source for an edition. A legacy entry (plain `src`) is edition-agnostic and plays for both;
+ * an `editions` map requires an exact match, and may additionally carry shared fields (intro/credits markers).
+ */
+function ownedSource(entry, track) {
+  if (entry.editions) {
+    const variant = entry.editions[track];
+    if (!variant?.src) return null;
+    const { editions: _omit, ...shared } = entry;
+    return { ...shared, ...variant };
+  }
+  return entry.src ? entry : null;
+}
+
+/** Editions an owned catalogue entry can serve (empty for gateway-resolved titles). */
+export function ownedEditions(m, n) {
+  const entry = catalog[m?.id]?.episodes?.[n];
+  if (!entry) return [];
+  if (entry.editions) return Object.keys(entry.editions).filter((k) => entry.editions[k]?.src);
+  return entry.src ? ['sub', 'dub'] : [];
+}
+
+/**
+ * Resolve the stream for an episode. `track` is the audio edition: sub (Japanese + subtitles),
  * hsub (hard-subbed) or dub (English audio).
+ *
+ * Owned catalogue entries may carry one stream (legacy, plays for every edition) or an `editions` map with
+ * separate sources per edition — the only way the local sample exercises version switching offline.
+ *
  * Resolves to { src, type, intro?, credits?, subtitles?, zoko, track } or null when unavailable.
+ * The resolution cache is keyed by edition, so sub and dub for the same episode never collide.
  */
 export async function sourceFor(m, n = 1, track = 'sub') {
+  track = normTrack(track);
   const lic = catalog[m?.id]?.episodes?.[n];
-  if (lic?.src) return { type: /\.m3u8(\?|$)/.test(lic.src) ? 'hls' : 'file', ...lic };
+  if (lic) {
+    const owned = ownedSource(lic, track);
+    if (owned) return { type: /\.m3u8(\?|$)/.test(owned.src) ? 'hls' : 'file', ...owned, track };
+    if (lic.editions) return null; // multi-edition owned entry that does not carry the requested version
+  }
   if (!m || n < 1 || n > Math.max(airedCount(m), 0)) return null;
 
   const target = zokoId(m);

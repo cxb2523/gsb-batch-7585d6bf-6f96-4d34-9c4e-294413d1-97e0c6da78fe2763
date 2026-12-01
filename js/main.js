@@ -1,7 +1,7 @@
 import { $, $$ } from './util.js';
 import { parseRoute, openTitle, titleClosedExternally, watch } from './nav.js';
 import { pages } from './pages.js';
-import { media } from './components.js';
+import { media, remember } from './components.js';
 import { showModal, hideModal, modalOpen } from './modal.js';
 import { initPreview, cancelPreview } from './preview.js';
 import { openPlayer, closePlayer } from './player.js';
@@ -11,6 +11,7 @@ import { loadCatalog, playable, sourceFor } from './sources.js';
 import { rate, hideFromContinue, resumePoint } from './history.js';
 import { prefetchStream, playbackUrl } from './prefetch.js';
 import { preloadPlayer } from './watch.js';
+import { isSampleTitle, sampleMedia, sampleHlsReady, SAMPLE_ID } from './sample.js';
 
 const view = $('#view');
 let current = { key: null, name: null, ctx: null };
@@ -89,9 +90,29 @@ function route() {
   if (lastEntry && !layer) scrollMemo.set(lastEntry, scrollY);
   const entry = (lastEntry = entryId());
 
+  if (name === 'sample') {
+    // Offline reproducible player sample: mount the real watch layer against synthetic dual-edition media.
+    cancelPreview();
+    closePlayer();
+    const sampleRoute = { ...r, name: 'watch', arg: String(SAMPLE_ID), params: new URLSearchParams(r.params) };
+    if (!sampleRoute.params.get('ep')) sampleRoute.params.set('ep', '1');
+    remember([sampleMedia()]);
+    sampleHlsReady();
+    if (layer?.ctx.update) {
+      layer.key = key;
+      layer.ctx.update(sampleRoute);
+    } else {
+      const ctx = makeCtx();
+      layer = { key, ctx };
+      pages.watch(stage, ctx, sampleRoute);
+    }
+    return;
+  }
+
   if (name === 'watch') {
     cancelPreview();
     closePlayer();
+    if (isSampleTitle(Number(r.arg))) sampleHlsReady();
     if (layer?.ctx.update) {
       layer.key = key;
       layer.ctx.update(r);
@@ -352,9 +373,13 @@ export function warmPlayback(m, ep = 0) {
   if (!m || !playable(m)) return;
   const r = resumePoint(m);
   const n = ep || r.ep;
+  const ed = edition();
+  // Tag the warm result with the same edition/episode key the player uses, so an intent warm-up for the
+  // wrong version can never satisfy a later playback of the current one.
+  const key = `${m.id}:${n}`;
   preloadPlayer();
-  sourceFor(m, n, edition())
-    .then((src) => src && prefetchStream(playbackUrl(src), { position: n === r.ep && r.resume ? r.pos : 0, segments: 1 }))
+  sourceFor(m, n, ed)
+    .then((src) => src && prefetchStream(playbackUrl(src), { position: n === r.ep && r.resume ? r.pos : 0, segments: 1, edition: ed, key }))
     .catch(() => {});
 }
 function warm(m) {

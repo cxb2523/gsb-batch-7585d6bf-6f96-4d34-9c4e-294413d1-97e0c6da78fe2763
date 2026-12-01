@@ -1,5 +1,61 @@
 {
   "_readme": "Optional owned streams, keyed by AniList id + episode. Overrides Zoko. 'featured' pins titles to the Home billboard.",
-  "featured": [97940],
-  "titles": {}
+  "featured": [
+    97940
+  ],
+  "titles": {
+    "999001": {
+      "_sample": true,
+      "episodes": {
+        "1": {
+          "credits": 18,
+          "intro": [
+            2,
+            6
+          ],
+          "editions": {
+            "sub": {
+              "src": "streams/sample/e01/sub/master.m3u8",
+              "subtitles": [
+                {
+                  "lang": "en",
+                  "label": "English",
+                  "src": "streams/sample/e01/sub/en.vtt"
+                }
+              ]
+            },
+            "dub": {
+              "src": "streams/sample/e01/dub/master.m3u8",
+              "subtitles": [
+                {
+                  "lang": "en",
+                  "label": "English",
+                  "src": "streams/sample/e01/dub/en.vtt"
+                }
+              ]
+            }
+          }
+        },
+        "2": {
+          "credits": 18,
+          "intro": [
+            2,
+            6
+          ],
+          "editions": {
+            "sub": {
+              "src": "streams/sample/e02/sub/master.m3u8",
+              "subtitles": [
+                {
+                  "lang": "en",
+                  "label": "English",
+                  "src": "streams/sample/e02/sub/en.vtt"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
 }

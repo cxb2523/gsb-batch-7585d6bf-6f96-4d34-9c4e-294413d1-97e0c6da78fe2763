@@ -77,11 +77,65 @@ export const codecReady = (async () => {
 export const playbackUrl = (src) => (src?.hevc && hevcOk ? src.hevc : src?.src);
 
 const done = new Map(); // `${url}@${segmentIndex}` → promise
-const warm = new Map(); // master src → [{ from, to, bitrate, ready }]
+const warm = new Map(); // master src → [{ from, to, bitrate, ready, edition?, key? }]
+const WARM_TTL = 10 * 60 * 1000; // stale warm-up results must never influence a later playback
+const warmMeta = new Map(); // master src → { edition, key, at }
+const inflight = new Map(); // master src → ctx of the most recent prefetch (staleness guard for slow fetches)
 
-/** If a prefetch already cached the segment at `position`, the bitrate of the rendition it cached. */
-export function warmedBitrate(src, position = 0) {
+/**
+ * If a prefetch already cached the segment at `position`, the bitrate of the rendition it cached.
+ * Entries are keyed by master URL, so different editions (different manifests) never share a warm result;
+ * passing `{ edition, key }` additionally rejects warm entries produced for another version, and anything
+ * older than WARM_TTL is treated as expired rather than influencing the current start-level choice.
+ */
+export function warmedBitrate(src, position = 0, ctx = {}) {
+  const meta = warmMeta.get(src);
+  if (meta && Date.now() - meta.at > WARM_TTL) {
+    warm.delete(src);
+    warmMeta.delete(src);
+    return null;
+  }
+  if (ctx.edition && meta?.edition && meta.edition !== ctx.edition) return null;
+  if (ctx.key && meta?.key && meta.key !== ctx.key) return null;
   return (warm.get(src) || []).find((w) => w.ready && position >= w.from && position < w.to)?.bitrate || null;
+}
+
+/**
+ * Forget warm-up state.
+ *   invalidateWarm()                 — everything (tests / sign-out style resets)
+ *   invalidateWarm({ edition })      — every entry warmed for a different edition (after a version switch)
+ *   invalidateWarm({ key })          — every entry whose episode/title key no longer matches (after a jump)
+ */
+export function invalidateWarm({ edition, key } = {}) {
+  if (edition === undefined && key === undefined) {
+    warm.clear();
+    warmMeta.clear();
+    inflight.clear();
+    return;
+  }
+  for (const [src, meta] of warmMeta) {
+    const staleEdition = edition !== undefined && meta.edition && meta.edition !== edition;
+    const staleKey = key !== undefined && meta.key && meta.key !== key;
+    if (staleEdition || staleKey) {
+      warm.delete(src);
+      warmMeta.delete(src);
+    }
+  }
+  // In-flight requests carrying the stale context must not write back when their fetch finishes.
+  for (const [src, ctx] of inflight) {
+    const staleEdition = edition !== undefined && ctx.edition && ctx.edition !== edition;
+    const staleKey = key !== undefined && ctx.key && ctx.key !== key;
+    if (staleEdition || staleKey) inflight.delete(src);
+  }
+}
+
+/** Test/diagnostics hook. */
+export const warmEntries = () => new Map([...warmMeta].map(([src, m]) => [src, m]));
+
+/** Test hook: backdate an entry's timestamp to exercise the TTL path. */
+export function ageWarmEntry(src, ms) {
+  const m = warmMeta.get(src);
+  if (m) m.at = Date.now() - ms;
 }
 
 /**
@@ -114,14 +168,18 @@ const lines = (text) => text.split('\n').map((l) => l.trim());
 /**
  * Warm a stream so playback can start at `position` seconds.
  * @param {string} src master (or media) playlist URL
- * @param {{position?: number, segments?: number}} o
+ * @param {{position?: number, segments?: number, edition?: string, key?: string}} o
+ *   `edition` / `key` tag the warm result so it can be invalidated when the viewer switches version or episode.
  */
-export function prefetchStream(src, { position = 0, segments = 2 } = {}) {
+export function prefetchStream(src, { position = 0, segments = 2, edition, key } = {}) {
   if (!src || !(/\.m3u8(\?|$)/.test(src) || src.startsWith('/zoko/hls?')) || navigator.connection?.saveData) return Promise.resolve();
-  return run(src, position, segments).catch(() => {});
+  // Stamp the request so a slow warm-up that resolves after an invalidation cannot repopulate the cache.
+  const ctx = { edition, key };
+  inflight.set(src, ctx);
+  return run(src, position, segments, ctx).catch(() => {});
 }
 
-async function run(src, position, count) {
+async function run(src, position, count, ctx) {
   const base = new URL(src, location.href);
   const master = await (await get(base)).text();
   let mediaUrl = base;
@@ -161,9 +219,14 @@ async function run(src, position, count) {
   }
   const [range] = await Promise.all([warmMedia(mediaUrl, position, count), audioUrl && warmMedia(audioUrl, position, count)]);
   if (range) {
+    // Drop the result when the request was superseded (a newer prefetch for another edition/episode) or its
+    // warm state was invalidated while the fetch was in flight — an expired prefetch must never land in cache.
+    if (inflight.get(src) !== ctx) return;
     const list = warm.get(src) || [];
-    list.push({ ...range, bitrate: bitrate || null, ready: true });
+    list.push({ ...range, bitrate: bitrate || null, ready: true, edition: ctx.edition, key: ctx.key });
     warm.set(src, list);
+    warmMeta.set(src, { edition: ctx.edition, key: ctx.key, at: Date.now() });
+    inflight.delete(src);
   }
 }
 

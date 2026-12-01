@@ -99,6 +99,31 @@ refuse to play from `file://`.
 | `npm run build` | Writes a content-hashed production build to `dist/` |
 | `npm run deploy` | Builds and ships to your server (see [Deployment](#deployment)) |
 | `npm run sync:zoko` | Rebuilds the stream availability index in `streams/zoko.json` |
+| `npm run make-sample` | Regenerates the offline dual-edition player fixtures in `streams/sample/` |
+| `npm test` | Unit tests: edition state machine, per-edition source cache and prefetch isolation |
+| `npm run test:e2e` | Headless-Chrome player flows (needs the site running and Chrome installed) |
+
+### Audio-version test sample
+
+The current **audio edition** (`sub` = Japanese with subtitles, `dub` = English audio) is the player's single
+source of truth: source resolution, segment warm-up, default subtitle language, the next-episode card and Media
+Session metadata are all keyed to it, and switching versions re-resolves the stream at the same position rather
+than reusing the previous edition's cache.
+
+A fully offline sample exercises every one of those paths with no network access or media encoder. It is a
+synthetic two-episode title (episode 2 deliberately ships **sub-only**, so the unavailable-edition fallback is
+testable), generated into `streams/sample/` by `npm run make-sample` and driven by an hls.js-compatible mock
+engine (`js/sample.js`). Open the footer's **Audio-version test sample** link, or navigate directly:
+
+```
+http://localhost:5173/#/sample?ep=1
+```
+
+In the player's Audio & subtitles panel you can switch Japanese ↔ English, switch twice quickly to confirm the
+last choice wins with no stuck spinner, seek to the credits to trigger the next-episode card / auto-advance,
+and see episode 2 keep playing subtitled with a notice when its dub is missing. The automated equivalent runs
+headless via `npm run test:e2e`; `npm test` covers the same isolation and race rules at the module level.
+
 
 ## How it works
 
@@ -239,15 +264,19 @@ deploy user. Docker is optional (used for a FlareSolverr sidecar by one provider
 │   ├── preview.js          Desktop hover preview
 │   ├── modal.js            Title details
 │   ├── watch.js            HLS player and YORU Clarity
-│   ├── sources.js          Stream registry
-│   ├── prefetch.js         Bandwidth probe and segment warm-up
+│   ├── edition.js          Audio-edition state machine (the single source of truth) + switch races
+│   ├── sample.js           Offline dual-edition sample fixtures and mock hls.js engine
+│   ├── sources.js          Stream registry (resolution cache keyed by edition)
+│   ├── prefetch.js         Bandwidth probe and edition/episode-scoped segment warm-up
 │   ├── recs.js             On-device recommender
 │   ├── history.js          Progress, ratings, implicit signals
 │   └── …                   nav, store, kitsu, yt, player (trailers), components, util
 ├── server.mjs              Zero-dependency dev server (static + gateway)
 ├── media-server.mjs        Production entry point for the gateway
 ├── zoko.mjs · anizone.mjs · stream-urls.mjs   Stream gateway
-├── streams/                catalog.json (owned streams), zoko.json (availability index)
+├── streams/                catalog.json (owned streams, incl. the sample), zoko.json, sample/
+├── tools/make-sample.mjs   Regenerates the offline audio-version sample fixtures
+├── test/                   Unit tests (Node) and a dependency-free CDP end-to-end player suite
 ├── scripts/                build.mjs, deploy.sh, sync-zoko.mjs
 ├── deploy/                 nginx snippets, systemd unit, install script, .env.example
 ├── tools/media/            Encoding pipeline for owned media

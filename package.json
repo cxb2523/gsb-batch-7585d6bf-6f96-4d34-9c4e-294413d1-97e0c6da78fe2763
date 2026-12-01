@@ -16,6 +16,9 @@
     "start": "node server.mjs",
     "start:streams": "node media-server.mjs",
     "sync:zoko": "node scripts/sync-zoko.mjs",
+    "make-sample": "node tools/make-sample.mjs",
+    "test": "node test/run.mjs",
+    "test:e2e": "node test/e2e.mjs",
     "build": "node scripts/build.mjs",
     "deploy": "bash scripts/deploy.sh"
   }
