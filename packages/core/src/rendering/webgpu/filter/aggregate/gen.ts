@@ -1,5 +1,6 @@
 import type { ColumnExpr, IndexExpr, ScalarType, Tables, WgslType } from '../types';
-import { generateTableBindings, setupExprBuilder } from '../gen';
+import { setupExprBuilder } from '../gen';
+import { AGGREGATE_TABLE_BINDING_START, TABLE_BINDING_GROUP, planTableBindings } from '../bindings';
 import { generateHistogramShader } from './histogram';
 import * as wgh from 'webgpu-utils';
 import { every } from 'lodash-es';
@@ -60,16 +61,12 @@ export function generateAggregationShader(
 ) {
     const toWgsl = setupExprBuilder(from, tables);
 
-    let bindingStart = 1;
-    let bindings: string = '';
-
-    const bindingLookups: Record<string, Record<string, number>> = {};
-    for (const t of Object.keys(tables)) {
-        const binding = generateTableBindings(t, tables[t]!, 1, bindingStart);
-        bindings += `\n //${t}\n${binding.decls}\n`;
-        bindingStart += binding.numBindings;
-        bindingLookups[t] = binding.bindingLookup;
-    }
+    // aggregation reserves binding 0 for output dimensions, so table data starts at 1
+    const plan = planTableBindings(tables, {
+        group: TABLE_BINDING_GROUP,
+        bindingStart: AGGREGATE_TABLE_BINDING_START,
+    });
+    const bindings = plan.decls;
     const { components, type, expr } = figureOutFormat(aggregation, (s) => toWgsl(s, 'element', ''));
     if (!isScalarType(type)) {
         throw new Error('this should not be possible - scalar types required statically by interface...');
@@ -90,7 +87,13 @@ export function generateAggregationShader(
     } else {
         format = 'rgba32float';
     }
-    return { code, format, op: aggregation.op === 'sum' ? 'add' : aggregation.op } as const;
+    return {
+        code,
+        format,
+        op: aggregation.op === 'sum' ? 'add' : aggregation.op,
+        // exposed so callers / tests can confirm the runtime bind groups use the same numbers
+        bindingLookups: plan.lookups,
+    } as const;
 }
 export function buildAggregationPipeline(
     dev: GPUDevice,

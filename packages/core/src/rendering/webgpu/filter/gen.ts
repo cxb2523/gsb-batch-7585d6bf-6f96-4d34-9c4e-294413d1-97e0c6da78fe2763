@@ -1,15 +1,14 @@
-import { entries } from 'lodash-es';
+import type { WgslType, Sel, Tables, AST, OP, VOP } from './types';
 import {
-    type WgslType,
-    type Sel,
-    type Tables,
-    type AST,
-    type OP,
-    type VOP,
-    type VectorType,
-    type VLen,
-    type ScalarType,
-} from './types';
+    FILTER_TABLE_BINDING_START,
+    TABLE_BINDING_GROUP,
+    isVec3Type,
+    planTableBinding,
+    planTableBindings,
+    vec3ComponentRef,
+    vec3Reconstruct,
+    type BindingPlan,
+} from './bindings';
 
 function generateOutputStructure(selections: ReadonlyArray<Sel>) {
     // the names of the values in the structure dont matter at all -
@@ -24,14 +23,6 @@ function generateOutputStructure(selections: ReadonlyArray<Sel>) {
 function isVecOp(s: OP | VOP): s is VOP {
     return s.startsWith('a');
 }
-function scalarTypeOf(type: VectorType<VLen>): ScalarType {
-    if (type.endsWith('u')) {
-        return 'u32';
-    } else if (type.endsWith('f')) {
-        return 'f32';
-    }
-    return 'i32';
-}
 function parseVecOp(op: VOP) {
     const aggregation = op.substring(0, 3);
     const sop = op.substring(4).split(')')[0];
@@ -40,19 +31,18 @@ function parseVecOp(op: VOP) {
 export function setupExprBuilder(from: string, tables: Tables) {
     function columnAt(table: string, column: string, indexing: string, swizzle: string | undefined) {
         const type = tables[table][column];
-        if (type.startsWith('vec3')) {
+        if (isVec3Type(type)) {
             // webGPU can handle vec3 as vertex data (tight 12byte pack) but not in a storage buffer, because why be nice to developers?
-            // so we do this silly hack:
-            const offsets: Record<string, string> = { x: '0', y: '1', z: '2' };
+            // so we do this silly hack: the column is uploaded as a flat scalar array and indexed with a *3 stride.
+            const bufferName = `${table}_${column}`;
             if (swizzle) {
-                if (swizzle in offsets) {
-                    const offset = offsets[swizzle];
-                    return `${table}_${column}[(${indexing})*3+${offset}]`;
+                if (swizzle === 'x' || swizzle === 'y' || swizzle === 'z') {
+                    return vec3ComponentRef(bufferName, indexing, swizzle);
                 }
                 // if somehow, the swizzle isn't x,y,z, which should be impossible - lets just make a vec3 and append the swizzle expr to it anyway:
-                return `${type}(${table}_${column}[(${indexing})*3],${table}_${column}[(${indexing})*3+1],${table}_${column}[(${indexing})*3+2]).${swizzle}`;
+                return `${vec3Reconstruct(type, bufferName, indexing)}.${swizzle}`;
             }
-            return `${type}(${table}_${column}[(${indexing})*3],${table}_${column}[(${indexing})*3+1],${table}_${column}[(${indexing})*3+2])`;
+            return vec3Reconstruct(type, bufferName, indexing);
         }
         // otherwise, be normal about stuff
         return swizzle ? `${table}_${column}[${indexing}].${swizzle}` : `${table}_${column}[${indexing}]`;
@@ -147,25 +137,22 @@ export function generateShader(params: {
     return host;
 }
 
+/**
+ * Declare the storage buffers for one table, assigning stable binding numbers
+ * and applying the shared vec3 packing rule.
+ */
 export function generateTableBindings(
     tableName: string,
     table: Record<string, WgslType>,
     group: number,
     bindingStart: number = 0
-) {
-    const cols = entries(table);
-    let bindingLookup = cols.reduce(
-        (acc, [f, _t], index) => ({ ...acc, [f]: index + bindingStart }),
-        {} as Record<string, number>
-    );
-    const decls = cols
-        .map(([f, t], index) =>
-            t.startsWith('vec3')
-                ? `@group(${group}) @binding(${index + bindingStart}) var<storage,read> ${tableName}_${f}: array<${scalarTypeOf(t as VectorType<3>)}>;`
-                : `@group(${group}) @binding(${index + bindingStart}) var<storage,read> ${tableName}_${f}: array<${t}>;`
-        )
-        .join('\n');
-    return { decls, numBindings: cols.length, bindingLookup };
+): { decls: string; numBindings: number; bindingLookup: Record<string, number> } {
+    const plan = planTableBinding(tableName, table, { group, bindingStart });
+    return {
+        decls: plan.decls.join('\n'),
+        numBindings: plan.numBindings,
+        bindingLookup: plan.bindingLookup,
+    };
 }
 export type FilterCtx<Ts extends Tables> = {
     from: string;
@@ -179,29 +166,29 @@ export function assembleQuery<Ts extends Tables>(
     predExpr: string,
     paramsDecl: string,
     wgSize: number,
-    indexed: boolean
+    indexed: boolean,
+    // callers may pass the same plan the runtime bind groups use, guaranteeing the
+    // shader text and createBindGroup agree by construction. Otherwise one is derived.
+    sharedPlan?: BindingPlan
 ) {
-    let bindingStart = 3;
-    let bindings: string = '';
-    const bindingLookups: Record<string, Record<string, number>> = {};
-    for (const t of Object.keys(ctx.tables)) {
-        const binding = generateTableBindings(t, ctx.tables[t]!, 1, bindingStart);
-        bindings += `\n //${t}\n${binding.decls}\n`;
-        bindingStart += binding.numBindings;
-        bindingLookups[t] = binding.bindingLookup;
-    }
+    const plan =
+        sharedPlan ??
+        planTableBindings(ctx.tables, {
+            group: TABLE_BINDING_GROUP,
+            bindingStart: FILTER_TABLE_BINDING_START,
+        });
     const uniStructDecl = `struct ${ctx.uniformTypeName} {
       ${paramsDecl}
     };`;
     return {
         shader: generateShader({
             workgroupSize: wgSize,
-            inputBindings: bindings,
+            inputBindings: plan.decls,
             predicateExpr: predExpr,
             indexed,
             selections: ctx.selections.map((s) => ({ selection: s.selection, type: s.type })),
             uniformStruct: { name: ctx.uniformName, typeName: ctx.uniformTypeName, structDecl: uniStructDecl },
         }),
-        bindingLookups,
+        bindingLookups: plan.lookups,
     };
 }

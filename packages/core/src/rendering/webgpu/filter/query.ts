@@ -1,5 +1,12 @@
 import { buildFilterPipeline } from './build';
 import { assembleQuery, setupExprBuilder } from './gen';
+import {
+    FILTER_TABLE_BINDING_START,
+    TABLE_BINDING_GROUP,
+    fieldType,
+    mapTablesToBindings,
+    planTableBindings,
+} from './bindings';
 import * as wgh from 'webgpu-utils';
 import type {
     alpha,
@@ -92,23 +99,8 @@ function compilePredicate<Params extends Record<string, string | number | number
               .join(' && ')
         : group.predicates.flatMap((p) => toWgsl(p, 'element', uniName)).join(' || ');
 }
-function componentType(t: WgslType): ScalarType {
-    if (t.startsWith('vec')) {
-        const abbr = t.substring(4);
-        switch (abbr) {
-            case 'u':
-                return 'u32';
-            case 'i':
-                return 'i32';
-            case 'f':
-                return 'f32';
-        }
-    }
-    return t as ScalarType;
-}
 function inferType(table: ITable, e: string) {
-    const [field, swizzle] = e.split('.');
-    return swizzle ? componentType(table![field!]!) : table![field!]!;
+    return fieldType(table, e);
 }
 function determineType(
     tables: Tables,
@@ -116,31 +108,11 @@ function determineType(
 ): WgslType {
     if (expr === '$index') return 'u32';
     switch (expr.kind) {
-        case 'from field': {
-            const [field, swizzle] = expr.field.split('.');
-            return swizzle ? componentType(tables[expr.from]![field!]!) : tables[expr.from]![field!]!;
-        }
-        case 'table at field': {
-            const [field, swizzle] = expr.field.split('.');
-            return swizzle ? componentType(tables[expr.table]![field!]!) : tables[expr.table]![field!]!;
-        }
+        case 'from field':
+            return fieldType(tables[expr.from]!, expr.field);
+        case 'table at field':
+            return fieldType(tables[expr.table]!, expr.field);
     }
-}
-function mapTablesToBindings<Ts extends Tables>(
-    tables: BufferTables<Ts>,
-    lookups: Record<string, Record<string, number>>
-): { resource: GPUBuffer; binding: number }[] {
-    return entries(tables)
-        .flatMap(([name, table]) => {
-            return entries(table).map(([field, buffer]) => {
-                const b = lookups[name]?.[field];
-                if (b) {
-                    return { resource: buffer as GPUBuffer, binding: b };
-                }
-                return undefined;
-            });
-        })
-        .filter((x) => x !== undefined);
 }
 class Selection<Ts extends Tables, From extends keyof Ts> {
     selections: ReadonlyArray<Sel>;
@@ -161,8 +133,6 @@ class Selection<Ts extends Tables, From extends keyof Ts> {
 
     where<Params extends Parameters>(predicates: AndGroup<Params> | Clause<Params>) {
         // constants //
-
-        const START_BINDING = 3;
         const UNI_INSTANCE_NAME = 'params';
         const UNI_STRUCT_TYPE_NAME = 'Params';
         const WG_SIZE = 64;
@@ -174,16 +144,12 @@ class Selection<Ts extends Tables, From extends keyof Ts> {
         const { tables } = this;
 
         const predicateExpr = `(${compilePredicate(this.toWgsl, predicates, UNI_INSTANCE_NAME)})`;
-        let binding = START_BINDING;
-        let columnBindings: Record<string, Record<string, number>> = {};
-        // associate a binding with every field of every table
-        for (const t of Object.keys(tables)) {
-            columnBindings[t] = {};
-            for (const col of Object.keys(tables[t]!)) {
-                columnBindings[t]![col] = binding;
-                binding += 1;
-            }
-        }
+        // The same plan drives shader text (assembleQuery), runtime createBindGroup, and type
+        // inference, so all three agree on binding numbers and vec3 packing.
+        const bindingPlan = planTableBindings(tables, {
+            group: TABLE_BINDING_GROUP,
+            bindingStart: FILTER_TABLE_BINDING_START,
+        });
 
         const makeRunner = <Indexed extends boolean>(options: {
             device: GPUDevice;
@@ -364,7 +330,8 @@ class Selection<Ts extends Tables, From extends keyof Ts> {
                 predicateExpr,
                 paramDecls,
                 64,
-                indexed
+                indexed,
+                bindingPlan
             );
             const pipe = buildFilterPipeline(device, Q.shader, 'main', label);
             const uniDef = pipe.defs.structs[UNI_STRUCT_TYPE_NAME]!;
@@ -379,7 +346,7 @@ class Selection<Ts extends Tables, From extends keyof Ts> {
                 indexed,
                 label,
                 pipe,
-                safeLookups: columnBindings,
+                safeLookups: bindingPlan.lookups,
                 serializeParameters,
                 shader: Q.shader,
                 wgSize: WG_SIZE,
@@ -405,7 +372,8 @@ class Selection<Ts extends Tables, From extends keyof Ts> {
                     predicateExpr,
                     paramDecls,
                     64,
-                    false
+                    false,
+                    bindingPlan
                 );
                 return Q.shader;
             },
@@ -472,15 +440,15 @@ export function given<Ts extends Tables>(tables: Ts) {
                 function buildAggregate(dev: GPUDevice, conf: AggregationConfig) {
                     const shader = generateShader(conf);
 
-                    const { code, format, op } = shader;
+                    const { code, format, op, bindingLookups } = shader;
                     const pipe = buildAggregationPipeline(dev, code, format, op, 'histogram');
                     if (!pipe) {
                         throw new Error(
                             'failed to generate aggregation query - WebGPU feature float32-blendable is required but not supported'
                         );
                     }
-                    // create a runner
-                    return { run: buildRunner(dev, tables, pipe) };
+                    // create a runner, reusing the exact bindings the shader was generated with
+                    return { run: buildRunner(dev, tables, pipe, bindingLookups) };
                 }
                 return {
                     min: <

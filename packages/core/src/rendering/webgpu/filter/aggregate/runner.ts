@@ -1,41 +1,28 @@
 import type { vec4 } from '@alleninstitute/vis-geometry';
 import type { BufferTables, Tables } from '../types';
+import {
+    AGGREGATE_TABLE_BINDING_START,
+    TABLE_BINDING_GROUP,
+    mapTablesToBindings,
+    planTableBindings,
+} from '../bindings';
 import * as wgh from 'webgpu-utils';
-
-const entries = <T extends {}>(r: T): ReadonlyArray<[string, T[keyof T]]> => Object.entries(r);
-function mapTablesToBindings<Ts extends Tables>(
-    tables: BufferTables<Ts>,
-    lookups: Record<string, Record<string, number>>
-): { resource: GPUBuffer; binding: number }[] {
-    return entries(tables)
-        .flatMap(([name, table]) => {
-            return entries(table).map(([field, buffer]) => {
-                const b = lookups[name]?.[field];
-                if (b) {
-                    return { resource: buffer as GPUBuffer, binding: b };
-                }
-                return undefined;
-            });
-        })
-        .filter((x) => x !== undefined);
-}
 
 export function buildRunner<Ts extends Tables>(
     device: GPUDevice,
     tables: Ts,
-    pipe: { defs: wgh.ShaderDataDefinitions; pipeline: GPURenderPipeline }
+    pipe: { defs: wgh.ShaderDataDefinitions; pipeline: GPURenderPipeline },
+    // callers may pass the lookups used to generate the shader text so the runtime
+    // bind groups agree with the declarations by construction
+    sharedLookups?: Record<string, Record<string, number>>
 ) {
-    let safeLookups: Record<string, Record<string, number>> = {};
-    // let outputBindings: Record<string,number> = {};
-    // associate a binding with every field of every table
-    let binding = 1; // elements (optional) takes up group 1 binding 0
-    for (const t of Object.keys(tables)) {
-        safeLookups[t] = {};
-        for (const col of Object.keys(tables[t]!)) {
-            safeLookups[t]![col] = binding;
-            binding += 1;
-        }
-    }
+    // otherwise derive the same plan the shader generator uses
+    const safeLookups =
+        sharedLookups ??
+        planTableBindings(tables, {
+            group: TABLE_BINDING_GROUP,
+            bindingStart: AGGREGATE_TABLE_BINDING_START,
+        }).lookups;
 
     const runner = (
         enc: GPUCommandEncoder,
