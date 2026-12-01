@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AudioVisualizer } from "react-audio-visualize";
 
 import AudioControls from "./AudioControls";
@@ -204,13 +204,162 @@ const AudioPlayer: React.FC<
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [isLoop, setIsLoop] = useState<boolean>(loop);
 
+  // A single source of truth for values that async callbacks and animation
+  // frames need to read without capturing stale render values.
+  const currentTimeRef = useRef<number>(0);
+  const durationRef = useRef<number>(0);
+  const isPlayingRef = useRef<boolean>(false);
+  const isLoopRef = useRef<boolean>(loop);
+  // Token used to invalidate responses / decodes from a previous `src`.
+  const sourceTokenRef = useRef<number>(0);
+  // Only the most recently created object URL should ever be revoked.
+  const objectUrlRef = useRef<string | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  // Only one animation frame may be scheduled at any moment.
+  const animationFrameRef = useRef<number | null>(null);
+  // Whether a decoded duration (more precise than audio.duration) was found.
+  const hasDecodedDurationRef = useRef<boolean>(false);
+
+  const stopTimeUpdates = useCallback((): void => {
+    if (animationFrameRef.current !== null) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
+  }, []);
+
+  const getPlayableDuration = useCallback((): number => {
+    if (Number.isFinite(durationRef.current) && durationRef.current > 0) {
+      return durationRef.current;
+    }
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      return audio.duration;
+    }
+    return 0;
+  }, [audio]);
+
+  const startTimeUpdates = useCallback((): void => {
+    // Never allow two loops to run concurrently.
+    stopTimeUpdates();
+
+    const tick = (): void => {
+      animationFrameRef.current = null;
+      if (!isPlayingRef.current) return;
+
+      const time = audio.currentTime;
+
+      // Guard against a missing `ended` event (and against the decoded
+      // duration being slightly shorter than the element's own duration).
+      if (!isLoopRef.current) {
+        const end = getPlayableDuration();
+        if (end > 0 && time >= end) {
+          stopTimeUpdates();
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          audio.pause();
+          currentTimeRef.current = end;
+          setCurrentTime(end);
+          return;
+        }
+      }
+
+      currentTimeRef.current = time;
+      setCurrentTime(time);
+
+      animationFrameRef.current = requestAnimationFrame(tick);
+    };
+
+    animationFrameRef.current = requestAnimationFrame(tick);
+  }, [audio, getPlayableDuration, stopTimeUpdates]);
+
+  const applyDuration = useCallback((value: number): void => {
+    if (!Number.isFinite(value) || value <= 0) return;
+    durationRef.current = value;
+    setDuration(value);
+  }, []);
+
+  const onAudioEnded = useCallback((): void => {
+    if (isLoopRef.current) {
+      // Restart from the beginning and keep playing.
+      audio.currentTime = 0;
+      currentTimeRef.current = 0;
+      setCurrentTime(0);
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+
+      const playResult = audio.play() as Promise<void> | undefined;
+      if (playResult && typeof playResult.catch === "function") {
+        playResult.catch(() => undefined);
+      }
+      startTimeUpdates();
+      return;
+    }
+
+    // Stop at the end, but leave the player in a state where play works again.
+    stopTimeUpdates();
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+
+    const end = getPlayableDuration();
+    if (end > 0) {
+      currentTimeRef.current = end;
+      setCurrentTime(end);
+    }
+  }, [audio, getPlayableDuration, startTimeUpdates, stopTimeUpdates]);
+
+  const onDurationAvailable = useCallback((): void => {
+    // audio.duration is only a fallback; a decoded duration is more accurate.
+    if (hasDecodedDurationRef.current) return;
+    const nativeDuration = audio.duration;
+    if (Number.isFinite(nativeDuration) && nativeDuration > 0) {
+      applyDuration(nativeDuration);
+    }
+  }, [audio, applyDuration]);
+
   useEffect(() => {
+    audio.addEventListener("ended", onAudioEnded);
+    audio.addEventListener("loadedmetadata", onDurationAvailable);
+    audio.addEventListener("durationchange", onDurationAvailable);
+
+    return () => {
+      audio.removeEventListener("ended", onAudioEnded);
+      audio.removeEventListener("loadedmetadata", onDurationAvailable);
+      audio.removeEventListener("durationchange", onDurationAvailable);
+    };
+  }, [audio, onAudioEnded, onDurationAvailable]);
+
+  useEffect(() => {
+    // Any response that started for a previous source must be ignored.
+    const token = ++sourceTokenRef.current;
+    const isStale = (): boolean => token !== sourceTokenRef.current;
+
+    stopTimeUpdates();
+    audio.pause();
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    currentTimeRef.current = 0;
+    durationRef.current = 0;
+    hasDecodedDurationRef.current = false;
+    setCurrentTime(0);
+    setDuration(0);
+    setBlob(undefined);
+
     fetch(src)
       .then(async (response): Promise<Blob> => {
-        const blob = await response.blob();
-        audio.src = URL.createObjectURL(blob);
+        const fetchedBlob = await response.blob();
+        if (isStale()) return fetchedBlob;
+
+        // Release the previous object URL before replacing it.
+        if (objectUrlRef.current) {
+          URL.revokeObjectURL(objectUrlRef.current);
+          objectUrlRef.current = null;
+        }
+
+        const objectUrl = URL.createObjectURL(fetchedBlob);
+        objectUrlRef.current = objectUrl;
+
+        audio.src = objectUrl;
         audio.volume = volume;
-        audio.loop = loop;
+        audio.loop = isLoopRef.current;
         audio.muted = muted;
         audio.autoplay = autoplay;
         audio.crossOrigin = crossOrigin;
@@ -239,56 +388,110 @@ const AudioPlayer: React.FC<
         audio.onvolumechange = onvolumechange;
         audio.onwaiting = onwaiting;
 
-        audio.addEventListener("ended", onAudioEnded);
-        setBlob(blob);
-        return blob;
+        setBlob(fetchedBlob);
+        return fetchedBlob;
       })
-      .then(async (blob): Promise<void> => {
-        const audioBuffer = await blob.arrayBuffer();
-        const audioContext = new AudioContext();
-        await audioContext.decodeAudioData(audioBuffer, (buffer) => {
-          setDuration(buffer.duration);
-        });
+      .then(async (fetchedBlob): Promise<void> => {
+        if (isStale()) return;
+
+        const audioBuffer = await fetchedBlob.arrayBuffer();
+        if (isStale()) return;
+
+        try {
+          const audioContext = new AudioContext();
+          audioContextRef.current = audioContext;
+
+          const decodedBuffer = await audioContext.decodeAudioData(audioBuffer);
+          if (isStale()) return;
+          if (
+            Number.isFinite(decodedBuffer.duration) &&
+            decodedBuffer.duration > 0
+          ) {
+            hasDecodedDurationRef.current = true;
+            applyDuration(decodedBuffer.duration);
+          } else {
+            // Decode produced nothing usable; prefer the element's duration.
+            onDurationAvailable();
+          }
+        } catch {
+          // Decoding (or creating the audio context) failed; fall back to the
+          // duration reported by the audio element (handled by the
+          // loadedmetadata / durationchange listener as well).
+          if (!isStale()) onDurationAvailable();
+        }
+      })
+      .catch(() => {
+        // A failed fetch must not throw out of the effect.
       });
 
     return () => {
-      // clean up
-      audio.removeEventListener("ended", onAudioEnded);
-    };
-  }, []);
+      // Invalidate any in-flight fetch / decode for this source.
+      sourceTokenRef.current += 1;
+      stopTimeUpdates();
+      audio.pause();
+      isPlayingRef.current = false;
 
-  const onAudioEnded = (): void => {
-    setIsPlaying(false);
-    setAudioTime(0);
-  };
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+
+      const audioContext = audioContextRef.current;
+      audioContextRef.current = null;
+      if (audioContext) {
+        const closeResult = audioContext.close() as Promise<void> | undefined;
+        if (closeResult && typeof closeResult.catch === "function") {
+          closeResult.catch(() => undefined);
+        }
+      }
+    };
+  }, [src]);
+
+  useEffect(() => {
+    isLoopRef.current = loop;
+    setIsLoop(loop);
+    audio.loop = loop;
+  }, [audio, loop]);
 
   const playAudio = (): void => {
     if (!audio.src) return;
-    if (audio.duration !== Infinity) setDuration(audio.duration);
 
-    audio.play();
+    const playableDuration = getPlayableDuration();
+    if (playableDuration > 0) {
+      if (Number.isFinite(audio.duration) && !hasDecodedDurationRef.current) {
+        applyDuration(audio.duration);
+      }
+      // Played to the end previously: rewind so it can play again.
+      if (audio.currentTime >= playableDuration) {
+        audio.currentTime = 0;
+        currentTimeRef.current = 0;
+        setCurrentTime(0);
+      }
+    }
+
+    isPlayingRef.current = true;
     setIsPlaying(true);
 
-    // audio.ontimeupdate = () => {
-    //   setCurrentTime(audio.currentTime)
-    // }
+    const playResult = audio.play() as Promise<void> | undefined;
+    if (playResult && typeof playResult.catch === "function") {
+      playResult.catch(() => {
+        // Playback was blocked (e.g. autoplay policy); reflect the real state.
+        stopTimeUpdates();
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+      });
+    }
 
-    const handleTimeUpdates = (): void => {
-      if (audio.currentTime >= duration) {
-        pauseAudio();
-        setAudioTime(0);
-        return;
-      }
-      setCurrentTime(audio.currentTime);
-
-      requestAnimationFrame(handleTimeUpdates);
-    };
-    requestAnimationFrame(handleTimeUpdates);
+    startTimeUpdates();
   };
 
   const pauseAudio = (): void => {
     audio.pause();
+    stopTimeUpdates();
+    isPlayingRef.current = false;
     setIsPlaying(false);
+    currentTimeRef.current = audio.currentTime;
+    setCurrentTime(audio.currentTime);
   };
 
   const muteAudio = (): void => {
@@ -308,29 +511,38 @@ const AudioPlayer: React.FC<
   };
 
   const setAudioTime = (time: number): void => {
-    audio.currentTime = time;
-    setCurrentTime(time);
+    const playableDuration = getPlayableDuration();
+    const clamped =
+      playableDuration > 0
+        ? Math.min(Math.max(0, time), playableDuration)
+        : Math.max(0, time);
+
+    audio.currentTime = clamped;
+    currentTimeRef.current = clamped;
+    setCurrentTime(clamped);
   };
 
   const toggleAudioLoop = (): void => {
-    setIsLoop((loop) => !loop);
-    audio.loop = !isLoop;
+    const next = !isLoopRef.current;
+    isLoopRef.current = next;
+    audio.loop = next;
+    setIsLoop(next);
   };
 
   const skipForwards = (): void => {
-    setAudioTime(Math.min(duration, currentTime + skipDuration));
+    const playableDuration = getPlayableDuration();
+    if (playableDuration <= 0) return;
+    setAudioTime(
+      Math.min(playableDuration, currentTimeRef.current + skipDuration)
+    );
   };
   const skipBackwards = (): void => {
-    setAudioTime(Math.max(0, currentTime - skipDuration));
+    setAudioTime(Math.max(0, currentTimeRef.current - skipDuration));
   };
 
   const seekTo = (time: number): void => {
     setAudioTime(time);
   };
-
-  // const seekStart = () => {
-  //   audio?.pause()
-  // }
 
   return (
     <div
