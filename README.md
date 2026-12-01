@@ -16,3 +16,8 @@ internet anymore, so you'll just have to believe me when I say it was great fun.
 This game is quite a bit less advanced than *La Pâte à Son* was (fewer instruments, fewer notes, fewer settings to
 tweak, etc.). I guess it's more of a proof of concept, or a minimum viable product? Still, considering it was made
 in a week for a jam, I'm pretty happy with it.
+
+## Tests
+
+Automated tests for the board state-switch behavior (reset, successful load, failed load) live in `tests/`.
+Open `tests/index.html` in a browser to run them — the page shows PASS/FAIL for each test.

@@ -14,7 +14,11 @@ class GeneratorPiece extends Piece {
     }
 
     update() {
-        if (frameCount % 32 === 0 && balls.length < 100) {
+        // Count frames since the current board was created so a reset or load
+        // restarts the spawn rhythm instead of emitting balls "owed" by the
+        // previous board.
+        let elapsed = frameCount - boardFrameZero;
+        if (elapsed > 0 && elapsed % 32 === 0 && balls.length < 100) {
             let newBall;
             switch (this.orientation) {
                 case Orientation.UP:
@@ -32,7 +36,7 @@ class GeneratorPiece extends Piece {
             }
             balls.push(newBall);
         }
-        if (frameCount % (128 + this.smokeTimeOffset) === 0) {
+        if (elapsed > 0 && elapsed % (128 + this.smokeTimeOffset) === 0) {
             let sprite = new SyncedAnimatedSprite(mainSpritesheet, 656, 0, 16, 16, 4);
             particles.push(new Particle(this.pos.x + 6, this.pos.y, 0, -0.6, sprite));
             this.smokeTimeOffset = int(random(-32, 32));

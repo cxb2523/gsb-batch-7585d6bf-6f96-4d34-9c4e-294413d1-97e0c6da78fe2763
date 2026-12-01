@@ -6,6 +6,11 @@ let mainSpritesheet;
 let logoSpritesheet;
 let sidebar;
 
+// frameCount value at the last board switch (reset or successful load);
+// generators base their spawn rhythm on this so no "owed" balls from a
+// previous board are emitted right after a switch.
+let boardFrameZero = 0;
+
 let scaleFactor = 4;
 let scaleFactorLastFrame = scaleFactor;
 let minScaleFactor = 1;
@@ -91,8 +96,31 @@ function mousePressed() {
 function resetBoard() {
 
     board = new Board(9, 12, 16);
+    resetGameState();
+
+}
+
+// Clears everything that belongs to the previous board: flying balls,
+// particles, playing sounds — and restarts the generator spawn rhythm.
+function resetGameState() {
+
     balls = [];
     particles = [];
+    stopAllSounds();
+    boardFrameZero = frameCount;
+
+}
+
+function stopAllSounds() {
+
+    if (!sounds) {
+        return;
+    }
+    for (let instrumentSounds of Object.values(sounds)) {
+        for (let sound of instrumentSounds) {
+            sound.stop();
+        }
+    }
 
 }
 
@@ -173,7 +201,25 @@ function saveBoard() {
 }
 
 function loadBoard() {
-    board.initFromRepresentation(prompt('Enter code:'));
+    let code = prompt('Enter code:');
+    if (code === null) {
+        return;
+    }
+    if (!tryLoadBoard(code)) {
+        alert('Invalid code — the board was left unchanged.\n'
+            + 'Make sure the code is complete and was copied exactly as it was saved.');
+    }
+}
+
+// Validates the code first; only on success does it replace the board and
+// clear the transient state (balls, particles, sounds, spawn rhythm).
+// Returns whether the code was accepted.
+function tryLoadBoard(code) {
+    if (!board.initFromRepresentation(code)) {
+        return false;
+    }
+    resetGameState();
+    return true;
 }
 
 function zoomIn() {

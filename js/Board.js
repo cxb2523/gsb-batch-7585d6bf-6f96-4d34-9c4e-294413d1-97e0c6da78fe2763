@@ -64,69 +64,103 @@ class Board {
     }
 
     initFromRepresentation(repr) {
-        if (!repr || trim(repr) === '') {
-            return;
+        let pieces = Board.parse(repr, this.rows, this.cols);
+        if (pieces === null) {
+            return false;
+        }
+        this.pieces = [];
+        for (let row = 0; row < this.rows; row++) {
+            for (let col = 0; col < this.cols; col++) {
+                this.addPieceRowCol(pieces[row * this.cols + col], row, col);
+            }
+        }
+        return true;
+    }
+
+    // Parses a board code into an array of rows * cols pieces.
+    // Returns null (without touching anything) unless the code is a
+    // well-formed string that fills the whole board exactly.
+    static parse(representation, rows, cols) {
+        if (typeof representation !== 'string') {
+            return null;
+        }
+        let repr = representation.trim();
+        if (repr === '') {
+            return null;
         }
 
-        try {
-            this.pieces = [];
-            let i = 0;
-            for (let row = 0; row < this.rows; row++) {
-                for (let col = 0; col < this.cols; col++) {
-                    let piece;
-                    let orientation;
-                    let instrument;
-                    let char = repr[i];
-                    if (!char) {
+        let pieces = [];
+        let i = 0;
+        for (let row = 0; row < rows; row++) {
+            for (let col = 0; col < cols; col++) {
+                let char = repr[i];
+                let piece = null;
+                switch (char) {
+                    case EmptyPiece.code:
                         piece = new EmptyPiece();
-                    } else {
+                        i += 1;
+                        break;
+                    case CrossJunctionPiece.code:
+                        piece = new CrossJunctionPiece();
+                        i += 1;
+                        break;
+                    case CurvePiece.code:
+                    case EndPiece.code:
+                    case GeneratorPiece.code:
+                    case JunctionPiece.code:
+                    case StraightPiece.code: {
+                        let orientation = Board.parseParam(repr[i + 1], 4);
+                        if (orientation === null) {
+                            return null;
+                        }
                         switch (char) {
-                            case EmptyPiece.code:
-                                piece = new EmptyPiece();
-                                i++;
-                                break;
-                            case CrossJunctionPiece.code:
-                                piece = new CrossJunctionPiece();
-                                i++;
-                                break;
                             case CurvePiece.code:
-                                orientation = int(repr[i + 1]) ?? 0;
                                 piece = new CurvePiece(orientation);
-                                i += 2;
                                 break;
                             case EndPiece.code:
-                                orientation = int(repr[i + 1]) ?? 0;
                                 piece = new EndPiece(orientation);
-                                i += 2;
                                 break;
                             case GeneratorPiece.code:
-                                orientation = int(repr[i + 1]) ?? 0;
                                 piece = new GeneratorPiece(orientation);
-                                i += 2;
                                 break;
                             case JunctionPiece.code:
-                                orientation = int(repr[i + 1]) ?? 0;
                                 piece = new JunctionPiece(orientation);
-                                i += 2;
                                 break;
                             case StraightPiece.code:
-                                orientation = int(repr[i + 1]) ?? 0;
                                 piece = new StraightPiece(orientation);
-                                i += 2;
-                                break;
-                            case SoundPiece.code:
-                                instrument = int(repr[i + 1]) ?? 0;
-                                piece = new SoundPiece(instrument);
-                                i += 2;
                                 break;
                         }
+                        i += 2;
+                        break;
                     }
-                    this.addPieceRowCol(piece, row, col);
+                    case SoundPiece.code: {
+                        let instrument = Board.parseParam(repr[i + 1], 5);
+                        if (instrument === null) {
+                            return null;
+                        }
+                        piece = new SoundPiece(instrument);
+                        i += 2;
+                        break;
+                    }
+                    default:
+                        return null;
                 }
+                pieces.push(piece);
             }
-        } catch (error) {
-            this.initPieces();
         }
+        if (i !== repr.length) {
+            return null;
+        }
+        return pieces;
+    }
+
+    // Parses a single-digit parameter (orientation or instrument)
+    // that must be in the range [0, max). Returns null if invalid.
+    static parseParam(char, max) {
+        if (!char || char < '0' || char >= String(max)) {
+            return null;
+        }
+        return char.charCodeAt(0) - '0'.charCodeAt(0);
     }
 
 }
