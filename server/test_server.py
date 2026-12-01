@@ -1437,6 +1437,67 @@ def whitebox_tests():
     check('WS 心跳（白盒）：pong 帧被交给上层（yield None），不当业务消息处理',
           got == [None], f'got={got!r}')
 
+    # ---- ⑭ 断线重连的名单/暴躁同步：同一连接重复名单幂等；旧连接离场回收；新连接按最新数据重建 ----
+    # 对应任务验收 A2/A3（客户端 cdp_reconnect.mjs 走真浏览器，这里在服务端把不变量钉死）：
+    #   * set_npcs 是「按连接整份替换 + sync_npcs 对账」，同一连接连发相同名单不得重复生成 Probe；
+    #   * drop_client 清掉该连接的 npc_roster/hot_ids 并重算并集，没人要的 id 回收进 npc_cache；
+    #   * 重连是一条**新连接**（新 Client id、空 roster/hot），带来断线期间变化后的名单与暴躁集合。
+    g12 = fs.Game(tick_hz=20, debug=False, geese=0, dogs=0)
+    fcA = FakeClient(1201, 0.0, 0.0)
+    fcA.name = '重连甲'
+    fcA.score = 0
+    fcA.npc_roster = {}
+    fcA.hot_ids = set()
+    fcA.send = lambda m: None
+    g12.clients = {1201: fcA}
+    roster_v1 = [{'id': 'n1', 'name': '节点1', 'kind': 'probe', 'cpu': 10},
+                 {'id': 'n2', 'name': '节点2', 'kind': 'probe', 'cpu': 99},
+                 {'id': 't1', 'name': '任务1', 'kind': 'web'}]
+    g12.set_npcs(fcA, roster_v1)
+    g12.on_msg(fcA, {'t': 'hot', 'ids': ['n2']})
+    # 同一连接把完全相同的名单再发两次（重发/回调重复触发），列表内部也故意带重复 id
+    g12.set_npcs(fcA, roster_v1)
+    g12.set_npcs(fcA, roster_v1 + [dict(roster_v1[0])])
+    ids_dup = sorted(g12.probes.keys())
+    check('重连同步（白盒 A3）：同一连接重复/含重复 id 上报名单，每个 id 只有一只 Probe',
+          ids_dup == ['n1', 'n2', 't1'] and len(g12.probes) == 3,
+          f'probes={ids_dup}')
+    check('重连同步（白盒）：暴躁集合按上报生效（仅 n2 hot）',
+          g12.probes['n2'].hot is True and g12.probes['n1'].hot is False and g12.probes['t1'].hot is False,
+          str({k: p.hot for k, p in g12.probes.items()}))
+    # 旧连接断线：per-connection 状态清空，它上报的鸡全部回收（不残留为场上 NPC）
+    g12.drop_client(1201)
+    check('重连同步（白盒 A2）：旧连接离场后其名单/暴躁清空、NPC 回收不残留',
+          fcA.npc_roster == {} and fcA.hot_ids == set() and g12.probes == {}
+          and {'n1', 'n2', 't1'} <= set(g12.npc_cache.keys()),
+          f'probes={sorted(g12.probes)} cache={sorted(g12.npc_cache)}')
+    # 重连：新连接 1202 带来断线期间变化后的名单（删 n1/t1、新增 n9；n2 改名且仍高 CPU）
+    fcB = FakeClient(1202, 0.0, 0.0)
+    fcB.name = '重连甲（新连接）'
+    fcB.score = 0
+    fcB.npc_roster = {}
+    fcB.hot_ids = set()
+    fcB.send = lambda m: None
+    g12.clients = {1202: fcB}
+    roster_v2 = [{'id': 'n2', 'name': '节点2-改名', 'kind': 'probe', 'cpu': 99},
+                 {'id': 'n9', 'name': '断线新增节点', 'kind': 'probe', 'cpu': 90}]
+    g12.set_npcs(fcB, roster_v2)
+    g12.on_msg(fcB, {'t': 'hot', 'ids': ['n2', 'n9']})
+    ids_v2 = sorted(g12.probes.keys())
+    check('重连同步（白盒 A2）：新连接按断线后的最新名单重建（旧 n1/t1 不残留、新 n9 在）',
+          ids_v2 == ['n2', 'n9'], str(ids_v2))
+    check('重连同步（白盒 A2）：重连后暴躁集合是最新 {n2,n9}，元数据（名字/体型）按新名单刷新',
+          g12.probes['n2'].hot is True and g12.probes['n9'].hot is True
+          and g12.probes['n2'].name == '节点2-改名' and g12.probes['n2'].scale > 1.0
+          and g12.probes['n9'].scale > 1.0,
+          f"hot={ {k: p.hot for k, p in g12.probes.items()} } name2={g12.probes['n2'].name} "
+          f"scale2={g12.probes['n2'].scale} scale9={g12.probes['n9'].scale}")
+    n_before = len(g12.probes)
+    g12.set_npcs(fcB, roster_v2)      # 新连接重复一次
+    check('重连同步（白盒 A3）：新连接重复名单仍幂等（数量不变）',
+          len(g12.probes) == n_before == 2, str(sorted(g12.probes)))
+    g12.drop_client(1202)
+
 
 def feature_tests():
     """2026-09-24 的新玩法与修复：战绩计分（啄倒榜）/ 体型随负载缩放 / NPC 软分离 / 暴躁鸡欺负别的鸡。"""

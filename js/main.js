@@ -591,10 +591,12 @@ net.on('open', () => {
   hud.setPresence(true, remotes.size);      // 立刻更新，不等每秒一次的节流（否则首秒会看到 index.html 里的占位文案）
   // 探针鸡/网站鸡改为服务端权威：名单上报给服务端，本地不再跑 AI
   for (const npc of npcs.values()) if (npc.setRemote) npc.setRemote(true);
-  npcRosterSent = '';
-  hotSent = '';
-  sendNpcRoster();
-  sendHot();          // ⚠ 暴躁名单也要重发：服务端每个连接各存一份，重连后不重发就永远是"没人暴躁"
+  // ⚠ 新连接在服务端是一份全新的 per-connection 名单/暴躁状态（Client.npc_roster/hot_ids 都是空的），
+  //   所以这里必须按**当前探针数据**强制全量重发，不能走"签名没变就跳过"的去重 ——
+  //   断线期间数据源可能已经增删节点/任务、CPU 越过阈值（旧实现先把签名清空再调普通发送，
+  //   但 sendHot 从尚未重建的 npcs 模型表推导，重连瞬间必送出空集并被空签名吞掉 → 暴躁状态丢失）。
+  sendNpcRoster(true);
+  sendHot(true);          // ⚠ 暴躁名单同样强制重发：服务端每个连接各存一份，重连后不重发就永远是"没人暴躁"
 });
 net.on('welcome', (m) => {
   // 出生点由服务端决定（welcome 带 x/z）：以前两边各自 randomSpawn，服务端会把前 ~1 秒的
@@ -625,7 +627,9 @@ net.on('drop', (wasOnline) => {
   // （对齐原站——原站只有服务端一种形态，没有单机兜底）
   for (const npc of npcs.values()) npc.dispose(scene);
   npcs.clear();
+  pendingNpcIds.clear();        // 旧连接快照里挂起的 id 不作数，新连接的快照会重新挂起/补建
   npcRosterSent = '';
+  hotSent = '';                 // 签名缓存一并作废：重连 open 会按当前 farm 强制重发
   hud.setPresence(false, 0);                // 掉线立刻把访客格改成 1（不等节流）
   // 战绩在服务端：断线后本地不再有权威值（重连是一条新连接，分数从 0 重新累计），
   // 所以榜上先只留你自己、卡片也归零，免得摆着过期分数骗人
@@ -693,8 +697,17 @@ net.on('snapshot', (m) => {
   if (m.ns) {
     for (const e of m.ns) {
       const [nid, nx, nz, ny, nyaw, nhp, nst, nscale] = e;
-      const npc = npcs.get(nid) || makeNpcFor(nid);   // 鸡只由服务端名单创建（原站同款）
-      if (!npc) continue;                             // 本地数据里还没这只鸡，下一拍再建
+      let npc = npcs.get(nid);
+      if (!npc) {
+        // 鸡只由服务端名单创建（原站同款）。本地探针数据暂时还没有这个 id（数据轮询晚于快照、
+        // 或断线期间名单先到）时 makeNpcFor 返回 null —— 挂进 pendingNpcIds，绝不能永久丢弃：
+        // 下面每拍快照都会再试一次，farm.onChange 数据到位时 flushPendingNpcs 也会立即补建。
+        npc = makeNpcFor(nid);
+        if (!npc) { pendingNpcIds.add(nid); continue; }
+        pendingNpcIds.delete(nid);
+      } else {
+        pendingNpcIds.delete(nid);
+      }
       npc._seenAt = performance.now();
       npc.pushBuf(nx, nz, ny, nyaw, nhp, nst, nscale);
     }
@@ -788,17 +801,19 @@ net.on('snapshot', (m) => {
 
 // ---------- NPC 与数据绑定 ----------
 const npcs = new Map();          // id -> Npc（探针鸡/网站鸡）
+// 服务端快照里出现、但本地探针数据暂时查不到的 id（竞态挂起集合）。
+// 快照每 50ms 重发全量 ns，处理器会逐拍重试；数据层 onChange 时再 flush 一次，双保险补建。
+const pendingNpcIds = new Set();
 let synced = false;
 
 // ---------- 探针鸡/网站鸡：名单与"暴躁"上报 ----------
 // 服务端不读 hub 数据，所以由客户端把名单（id/名称/种类）报上去，服务端据此生成 NPC；
 // "谁很暴躁"（CPU/内存超阈值）同理由客户端上报，服务端决定让谁追人 —— 这样全服一致。
 let npcRosterSent = '', hotSent = '';
-function sendNpcRoster() {
-  if (!net.online) return;
-  // ⚠ 名单必须由探针/探测任务数据生成，**不能**遍历本地 npcs ——
-  //   鸡模型现在只由服务端下发（原站同款），首帧本地还没有鸡，遍历 npcs 会送出空名单，
-  //   服务端于是永远不知道场上该有哪些鸡（死锁）。
+
+/** 按**当前探针数据**现算上报名单（绝不遍历 npcs 模型表 —— 鸡模型由服务端快照驱动，
+ *  连接刚建立时 npcs 还是空的，遍历它会送出空名单死锁）。 */
+function buildNpcRosterList() {
   const list = [];
   // cpu 也带上：服务端按它算体型倍率（1.0 ~ 1.35，对齐原站），再随快照下发
   for (const n of farm.nodes) list.push({ id: `n${n.id}`, name: n.name, kind: 'probe', cpu: Math.round(n.metrics?.cpu ?? 0) });
@@ -809,18 +824,46 @@ function sendNpcRoster() {
     console.warn(`[cyber-probe] NPC 名单 ${list.length} 条，超过服务端单连接上限 32，尾部会被忽略`);
     list.length = 32;
   }
+  return list;
+}
+
+/**
+ * 上报名单。force=true 用于连接建立/重连：新连接在服务端是全新的 per-connection 状态，
+ * 必须按当前数据全量重发，不能被"与上次已发送签名相同"的去重跳过（断线期间数据可能已变）。
+ */
+function sendNpcRoster(force = false) {
+  if (!net.online) return;
+  const list = buildNpcRosterList();
   const sig = JSON.stringify(list);
-  if (sig === npcRosterSent) return;
+  if (!force && sig === npcRosterSent) return;
   npcRosterSent = sig;
   net.send({ t: 'npcs', list });
 }
-function sendHot() {
+
+/** 当前探针数据里的暴躁 id（CPU/内存超阈值，或网络最差那台）。
+ *  直接从 farm 推导而不是读 npcs[].info.hot：后者依赖快照先把模型建出来，
+ *  重连 open 的瞬间 npcs 为空，旧写法因此把空暴躁集发出去（还被空签名去重吞掉）。 */
+function currentHotIds() {
+  const ids = [];
+  for (const n of farm.nodes) if (farm.isAggressive(n)) ids.push(`n${n.id}`);
+  return ids.sort();
+}
+function sendHot(force = false) {
   if (!net.online) return;
-  const ids = [...npcs.values()].filter((n) => n.info?.hot).map((n) => n.id).sort();
+  const ids = currentHotIds();
   const sig = ids.join(',');
-  if (sig === hotSent) return;
+  if (!force && sig === hotSent) return;
   hotSent = sig;
   net.send({ t: 'hot', ids });
+}
+
+/** 数据到位后补建之前因本地缺数据而挂起的鸡（快照路径每拍也会重试，这里是数据变更驱动的即时补建）。 */
+function flushPendingNpcs() {
+  if (!pendingNpcIds.size) return;
+  for (const id of [...pendingNpcIds]) {
+    if (npcs.has(id)) { pendingNpcIds.delete(id); continue; }
+    if (makeNpcFor(id)) pendingNpcIds.delete(id);
+  }
 }
 
 /**
@@ -870,6 +913,7 @@ farm.onChange((f) => {
     }
   }
   hud.consumeWorstChange();
+  flushPendingNpcs();       // 数据到位：把快照先到、本地缺数据而挂起的鸡补建出来
   sendNpcRoster();          // 名单有变化就同步给服务端（联机时它是权威）
   sendHot();
   if (!synced && npcs.size) synced = true;

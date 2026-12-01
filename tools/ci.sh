@@ -575,6 +575,13 @@ if [ "$WITH_BROWSER" = 1 ]; then
     else
       bad "cdp_smoke.mjs 有失败（内置 fixtures）"
     fi
+    # 断线重连名单/暴躁同步验收（A1..A5）：?debug 读 npcRosterSig/hotSentSig/npcs/remotes，
+    # 真 Chrome 模拟断开重连 + 断线期间改数据 + 重复名单幂等 + 快照竞态补建 + 3 秒超时回收。
+    if node tools/cdp_reconnect.mjs "$BROWSER" 9414 2>&1 | tail -32; then
+      ok "cdp_reconnect.mjs 全绿（重连名单/暴躁同步 A1..A5）"
+    else
+      bad "cdp_reconnect.mjs 有失败（重连名单/暴躁同步）"
+    fi
   else
     if node tools/cdp_test.mjs "$BROWSER" 2>&1 | tail -8; then
       ok "cdp_test.mjs 全绿"
