@@ -59,15 +59,34 @@ export class WebGL2Renderer implements ChartRenderer {
   private readonly createBackend: (canvas: HTMLCanvasElement) => GpuBackend;
   /** Whether disposal may hand the canvas and backend to the warm pool: only for a chart's own backend, never an injected one. */
   private readonly poolable: boolean;
+  /**
+   * Whether this renderer owns the WebGL2 context on its canvas and may therefore release it on
+   * dispose. A renderer built on a chart's plot canvas owns it exclusively; the inner renderer of a
+   * {@link SharedWebGLContext} never does — the context is shared by every attached chart and the
+   * `SharedWebGLContext` alone decides when it is released.
+   */
+  private readonly ownsContext: boolean;
 
   /**
    * @param canvas Canvas that owns the WebGL2 context; the renderer listens for its loss and restore events.
    * @param options `createBackend` builds a backend on `canvas` and is called again after a context restore;
    * `origin` records how this engine was chosen for `info`. Without `createBackend` the renderer builds the native
-   * WebGL2 backend, adopting the warm one when `canvas` came from the warm pool.
+   * WebGL2 backend, adopting the warm one when `canvas` came from the warm pool. `ownsContext` says whether dispose
+   * may release the context: pass `false` for the inner renderer of a shared context so one chart's disposal never
+   * tears the context out from under the other charts.
    */
-  constructor(private readonly canvas: HTMLCanvasElement, options: { readonly createBackend?: (canvas: HTMLCanvasElement) => GpuBackend; readonly origin?: RendererOrigin } = {}) {
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    options: {
+      readonly createBackend?: (canvas: HTMLCanvasElement) => GpuBackend;
+      readonly origin?: RendererOrigin;
+      readonly ownsContext?: boolean;
+    } = {},
+  ) {
     this.poolable = !options.createBackend;
+    // A renderer owns its context unless it was explicitly built on one it must share. An injected
+    // backend (a test seam or a second surface) still owns the context it was given.
+    this.ownsContext = options.ownsContext ?? true;
     this.createBackend = options.createBackend ?? ((target) => new WebGL2Backend(target));
     this.backend = (this.poolable ? adoptWarmBackend(canvas) : undefined) ?? this.createBackend(canvas);
     this.info = describeRenderer("webgl2", { gpu: true, contextLoss: true, shared: false, maxDrawingBufferPixels: this.backend.maxDrawingBufferPixels ?? DEFAULT_MAX_DRAWING_BUFFER_PIXELS }, options.origin);
@@ -273,7 +292,18 @@ export class WebGL2Renderer implements ChartRenderer {
     this.drawSolid(data, vertexCount, color, projection, primitive);
   }
 
-  /** Release all GPU resources and the WebGL context itself, so a disposed chart does not hold one until GC. */
+  /**
+   * Release this renderer's own GPU objects and, only when it exclusively owns the context, the
+   * context itself. Idempotent: a second call does nothing.
+   *
+   * - A shared-context renderer (`ownsContext === false`) drops its backend and listeners but never
+   *   releases the context nor parks the canvas: the {@link SharedWebGLContext} owns both and keeps
+   *   them for the other attached charts.
+   * - A renderer that owns a healthy, poolable canvas hands it to the warm pool instead of releasing
+   *   it, so the next chart reuses the context and compiled programs.
+   * - A renderer whose context was lost is never parked (a lost backend can never serve another
+   *   chart); its GPU objects are dropped and the context released when it is owned.
+   */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -281,7 +311,15 @@ export class WebGL2Renderer implements ChartRenderer {
     this.canvas.removeEventListener("webglcontextrestored", this.handleContextRestored);
     this.lossListener = null;
     this.commands.length = 0;
+    // No restore retry must outlive the renderer; a restore event after this point finds a disposed
+    // renderer and `restore()` returns before touching anything.
     clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    if (!this.ownsContext) {
+      // The shared context stays alive for its other charts; only this renderer's GPU objects go.
+      this.backend.destroy();
+      return;
+    }
     // A healthy chart canvas stays warm for the next chart instead of paying for a context release now and a new context later.
     if (this.poolable && !this.lost && parkPlotCanvas(this.canvas, this.backend)) return;
     destroyBackend(this.backend);
@@ -292,11 +330,15 @@ export class WebGL2Renderer implements ChartRenderer {
     event.preventDefault();
     this.lost = true;
     clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     this.commands.length = 0;
     this.lossListener?.("lost");
   };
 
   private readonly handleContextRestored = (): void => {
+    // A renderer disposed while the context was lost must not rebuild or retry: its backends are
+    // gone and the context is no longer its responsibility.
+    if (this.disposed) return;
     this.retries = 0;
     this.restore();
   };
@@ -304,6 +346,7 @@ export class WebGL2Renderer implements ChartRenderer {
   /** Rebuild the backend on the restored context; on failure stay lost and retry a bounded number of times. */
   private restore(): void {
     clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     if (this.disposed) return;
     // A restored context is a new generation: every object from the old one is invalid, so rebuild the backend.
     const previous = this.backend;
@@ -312,7 +355,7 @@ export class WebGL2Renderer implements ChartRenderer {
       next = this.createBackend(this.canvas);
     } catch (error) {
       console.error("BlazePlot failed to restore WebGL resources after context restoration.", error);
-      if (this.retries < RESTORE_RETRIES) this.retryTimer = setTimeout(() => this.restore(), 250 * 4 ** this.retries++);
+      if (!this.disposed && this.retries < RESTORE_RETRIES) this.retryTimer = setTimeout(() => this.restore(), 250 * 4 ** this.retries++);
       return;
     }
     next.prepare?.([...this.prepared]);

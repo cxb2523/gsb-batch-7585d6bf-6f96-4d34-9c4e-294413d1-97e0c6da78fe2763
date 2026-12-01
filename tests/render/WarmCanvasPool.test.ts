@@ -29,6 +29,8 @@ interface FakeBackend extends GpuBackend {
   destroyed: number;
   releases: number;
   lost: boolean;
+  detached: number;
+  attached: number;
 }
 
 function makeBackend(): FakeBackend {
@@ -36,11 +38,20 @@ function makeBackend(): FakeBackend {
     destroyed: 0,
     releases: 0,
     lost: false,
+    detached: 0,
+    attached: 0,
     viewport() {},
     clear() {},
     submit() {},
     destroy() {
       backend.destroyed++;
+    },
+    detachCanvasListeners() {
+      backend.detached++;
+    },
+    attachCanvasListeners() {
+      backend.attached++;
+      return !backend.lost;
     },
     getContext: () =>
       ({
@@ -130,5 +141,63 @@ describe("WarmCanvasPool", () => {
     // Nothing left to expire later.
     jest.advanceTimersByTime(10_000);
     expect(flushed.destroyed).toBe(1);
+  });
+
+  it("never accepts a backend whose context is already lost, so a dead backend cannot reach the next chart", () => {
+    const doc = makeDoc();
+    const canvas = acquirePlotCanvas(doc);
+    const lost = makeBackend();
+    lost.lost = true;
+    expect(parkPlotCanvas(canvas, lost)).toBe(false);
+    // The pool did not adopt it and did not destroy it either: the caller owns the dead backend's teardown.
+    expect(acquirePlotCanvas(doc)).not.toBe(canvas);
+    expect(lost.destroyed).toBe(0);
+    expect(lost.releases).toBe(0);
+  });
+
+  it("re-checks the context after detaching listeners, rejecting a backend lost during parking itself", () => {
+    const doc = makeDoc();
+    const canvas = acquirePlotCanvas(doc);
+    const backend = makeBackend();
+    // The context goes lost when the pool detaches the canvas listeners (an event racing teardown).
+    backend.detachCanvasListeners = () => {
+      backend.detached++;
+      backend.lost = true;
+    };
+    expect(parkPlotCanvas(canvas, backend)).toBe(false);
+    expect(backend.detached).toBe(1);
+    // It never entered the pool, so the next chart gets a fresh canvas.
+    expect(acquirePlotCanvas(doc)).not.toBe(canvas);
+  });
+
+  it("drops a parked canvas whose drawing buffer was resized while it waited, keeping backend and canvas sizes in step", () => {
+    const doc = makeDoc();
+    const canvas = acquirePlotCanvas(doc);
+    const backend = makeBackend();
+    expect([canvas.width, canvas.height]).toEqual([300, 150]);
+    parkPlotCanvas(canvas, backend);
+
+    // Something resizes the parked canvas: the backend on it still thinks in the old buffer size, so the
+    // pair is inconsistent and must not be handed to a new chart.
+    (canvas as unknown as { width: number }).width = 640;
+    const replacement = acquirePlotCanvas(doc);
+    expect(replacement).not.toBe(canvas);
+    expect(backend.destroyed).toBe(1);
+    expect(backend.releases).toBe(1);
+  });
+
+  it("hands a reused canvas over with its backend re-attached and its size unchanged", () => {
+    const doc = makeDoc();
+    const canvas = acquirePlotCanvas(doc);
+    const backend = makeBackend();
+    parkPlotCanvas(canvas, backend);
+    expect(backend.detached).toBe(1);
+
+    const reused = acquirePlotCanvas(doc);
+    expect(reused).toBe(canvas);
+    // The backend listens to the canvas again and the drawing buffer kept its parked size.
+    expect(backend.attached).toBe(1);
+    expect([reused.width, reused.height]).toEqual([300, 150]);
+    expect(adoptWarmBackend(reused)).toBe(backend);
   });
 });

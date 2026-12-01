@@ -3,6 +3,7 @@ import type { ChartRenderer, ChartRendererCapabilities, ChartRendererFactory, Ch
 import { WebGL2Renderer } from "./WebGL2Renderer.js";
 import type { GpuBackend } from "./types.js";
 import { keepWarm } from "./warm.js";
+import { releaseWebGLContext } from "./releaseWebGLContext.js";
 
 /**
  * One hidden WebGL2 canvas that renders every attached chart's plot area in turn and copies the
@@ -58,7 +59,10 @@ export class SharedWebGLContext implements ChartRenderContext {
       const canvas = doc.createElement("canvas");
       // Rendering happens in the shared canvas; it only needs a size, never to be attached to the page.
       // The engine owns the hidden canvas's loss/restore events and rebuilds itself; the context just fans them out.
-      const renderer = new WebGL2Renderer(canvas, { createBackend: this.createBackend });
+      // `ownsContext: false`: the renderer only frees its own GPU objects on dispose; this class owns the
+      // WebGL2 context itself and is the only one allowed to release it, so no client chart can tear it out
+      // from under the others.
+      const renderer = new WebGL2Renderer(canvas, { createBackend: this.createBackend, ownsContext: false });
       renderer.setLossListener(this.handleLoss);
       this.canvas = canvas;
       this.renderer_ = renderer;
@@ -119,11 +123,18 @@ export class SharedWebGLContext implements ChartRenderContext {
     const renderer = this.renderer_;
     this.canvas = null;
     this.renderer_ = null;
+    // Grab the context first: the inner renderer only frees its GPU objects (it does not own the
+    // context), so releasing the context itself is this class's job, exactly once.
+    const gl = renderer?.webglContext();
     try {
-      // Releases the WebGL context as well.
       renderer?.dispose();
     } catch {
       // Cleanup can throw while the context is lost; there is nothing left to free.
+    }
+    try {
+      releaseWebGLContext(gl);
+    } catch {
+      // Already lost or the extension is unavailable: nothing left to release.
     }
     // Dropping the size frees the drawing buffer even if the browser keeps the context object around.
     canvas.width = 1;

@@ -27,6 +27,9 @@ const MAX_PARKED = 2;
 interface Parked {
   readonly canvas: HTMLCanvasElement;
   readonly backend: GpuBackend;
+  /** Drawing-buffer size the canvas and its backend were parked with; checked again on reuse. */
+  readonly width: number;
+  readonly height: number;
   /** Cancels the pending idle release. */
   cancel(): void;
 }
@@ -61,7 +64,9 @@ export function acquirePlotCanvas(doc: Document): HTMLCanvasElement {
   for (const entry of parked.slice()) {
     if (entry.canvas.ownerDocument !== doc) continue;
     // Listen for context loss again; a loss and restore while parked leaves the backend's objects invalid.
-    if (!usable(entry.backend) || entry.backend.attachCanvasListeners?.() === false) {
+    // A canvas whose drawing buffer changed while parked would hand the new chart a backend sized for a
+    // different buffer, so drop it too rather than reuse a mismatched pair.
+    if (!usable(entry.backend) || entry.backend.attachCanvasListeners?.() === false || resized(entry)) {
       release(entry);
       continue;
     }
@@ -77,6 +82,11 @@ export function acquirePlotCanvas(doc: Document): HTMLCanvasElement {
   const canvas = doc.createElement("canvas");
   owned.set(canvas, null);
   return canvas;
+}
+
+/** Whether a parked canvas's drawing-buffer size still matches the size its backend was parked with. */
+function resized(entry: Parked): boolean {
+  return entry.canvas.width !== entry.width || entry.canvas.height !== entry.height;
 }
 
 /**
@@ -97,7 +107,9 @@ export function adoptWarmBackend(canvas: HTMLCanvasElement): GpuBackend | undefi
 
 /**
  * Park a disposed chart's canvas and backend for the next chart. Returns false when the canvas is not
- * one this module made or its context is unusable, and the caller must release it as usual.
+ * one this module made or its context is unusable, and the caller must release it as usual. A backend
+ * on a lost (or lost-and-restored) context is never accepted: its GPU objects are from a dead context
+ * generation and it could never serve another chart.
  */
 export function parkPlotCanvas(canvas: HTMLCanvasElement, backend: GpuBackend): boolean {
   if (!owned.has(canvas) || !usable(backend)) return false;
@@ -107,8 +119,12 @@ export function parkPlotCanvas(canvas: HTMLCanvasElement, backend: GpuBackend): 
   canvas.remove();
   // A parked backend must not keep a listener on the canvas; `acquirePlotCanvas` re-attaches it.
   backend.detachCanvasListeners?.();
+  // A loss can arrive between the caller's check and parking; re-check so a dead backend never enters
+  // the pool even under an event dispatched during teardown. The caller owns teardown in that case and
+  // destroys the backend itself after `parkPlotCanvas` returns false, so it is left untouched here.
+  if (!usable(backend)) return false;
   while (parked.length >= MAX_PARKED) release(parked[0]!);
-  const entry: Parked = { canvas, backend, cancel: keepWarm(() => release(entry)) };
+  const entry: Parked = { canvas, backend, width: canvas.width, height: canvas.height, cancel: keepWarm(() => release(entry)) };
   parked.push(entry);
   return true;
 }
