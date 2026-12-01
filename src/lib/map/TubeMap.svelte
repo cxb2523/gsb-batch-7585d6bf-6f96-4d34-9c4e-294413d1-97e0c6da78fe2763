@@ -4,7 +4,7 @@
   import { zoom, zoomIdentity, type ZoomBehavior, type ZoomTransform } from 'd3-zoom';
   import { onMount } from 'svelte';
   import { t } from '#lib/i18n/i18n.svelte.js';
-  import { between, layouts, type Layout, type Style } from '#lib/layout.js';
+  import { layouts, type Layout, type Style } from '#lib/layout.js';
   import type { Live } from '#lib/live.svelte.js';
   import { distance, middle, type Point } from '#lib/network.js';
   import {
@@ -20,7 +20,8 @@
     type Palette
   } from './painter.js';
   import { readPalette } from './palette.js';
-  import { toScreen, toWorld, type View } from './view.js';
+  import { MapFrame, type Pin } from './frame.js';
+  import { toScreen, toWorld } from './view.js';
 
   export type Tap = { kind: 'train'; key: string } | { kind: 'station'; index: number } | null;
 
@@ -69,18 +70,15 @@
   let base: HTMLCanvasElement;
   let top: HTMLCanvasElement;
   let behaviour: ZoomBehavior<HTMLCanvasElement, unknown>;
-  let transform = zoomIdentity;
-  let size = { width: 0, height: 0 };
+  /** The view, fade and layout both layers share, worked out once a frame */
+  const frames = new MapFrame();
   let palette: Palette | null = null;
-  let dirty = true;
   /** When the last frame was drawn */
   let painted = 0;
   let stationHits = new Map<number, Hit>();
   let labels: Label[] = [];
   let outgoing: Label[] = [];
   let trainHits = new Map<string, Hit>();
-
-  const view = (): View => ({ k: transform.k, x: transform.x, y: transform.y, ...size });
 
   const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -93,7 +91,8 @@
 
   // the middle of the uncovered map can go anywhere over the network, at any zoom
   function constrain(t: ZoomTransform) {
-    const [x, y] = t.invert([(inset.left + size.width) / 2, (size.height - inset.bottom) / 2]);
+    const { width, height } = frames.view.size;
+    const [x, y] = t.invert([(inset.left + width) / 2, (height - inset.bottom) / 2]);
     return t.translate(x - clamp(x, reach.x0, reach.x1), y - clamp(y, reach.y0, reach.y1));
   }
 
@@ -103,14 +102,15 @@
   }
 
   function fit(points: () => Point[], maxK: number, instant = false) {
-    if (!size.width) return;
+    if (!frames.view.size.width) return;
     // worked out as it sets off, by when the page has put back a saved map style
     select(top)
       .transition()
       .duration(instant || calm ? 0 : 1100)
       .call(behaviour.transform, () => {
         const { x0, y0, x1, y1 } = bounds(points());
-        const [w, h] = [size.width - inset.left, size.height - inset.bottom];
+        const { width, height } = frames.view.size;
+        const [w, h] = [width - inset.left, height - inset.bottom];
         const k = clamp(
           Math.min((w * 0.8) / (x1 - x0 || 1), (h * 0.8) / (y1 - y0 || 1)),
           0.005,
@@ -175,7 +175,8 @@
     };
     if (pan[event.key]) {
       const [dx, dy] = pan[event.key];
-      select(top).call(behaviour.translateBy, dx / transform.k, dy / transform.k);
+      const { k } = frames.view.transform;
+      select(top).call(behaviour.translateBy, dx / k, dy / k);
     } else if (event.key === '+' || event.key === '=') zoomBy(1.5);
     else if (event.key === '-') zoomBy(1 / 1.5);
     else if (event.key === 'Escape') onpick(null);
@@ -185,24 +186,24 @@
 
   function resize() {
     const ratio = window.devicePixelRatio || 1;
-    const was = size;
-    size = { width: wrap.clientWidth, height: wrap.clientHeight };
     // the map keeps the same place in its middle as it changes size, as a page's panels move
-    if (was.width) {
-      const [dx, dy] = [(size.width - was.width) / 2, (size.height - was.height) / 2];
-      select(top).call(behaviour.translateBy, dx / transform.k, dy / transform.k);
+    const { dx, dy } = frames.view.resize(wrap.clientWidth, wrap.clientHeight);
+    if (dx || dy) {
+      const { k } = frames.view.transform;
+      select(top).call(behaviour.translateBy, dx / k, dy / k);
     }
+    // both layers take the same size and pixel ratio, so a world point lands on the same pixel
+    const { width, height } = frames.view.size;
     for (const canvas of [base, top]) {
-      canvas.width = Math.round(size.width * ratio);
-      canvas.height = Math.round(size.height * ratio);
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
       canvas.getContext('2d')!.setTransform(ratio, 0, 0, ratio, 0, 0);
     }
-    dirty = true;
   }
 
   $effect(() => {
     palette = readPalette(wrap, dark);
-    dirty = true;
+    frames.dirty = true;
   });
 
   const closed: Closures = $derived(
@@ -211,49 +212,18 @@
 
   $effect(() => {
     void closed;
-    dirty = true;
+    frames.dirty = true;
   });
-
-  // picking lines fades the rest back rather than cutting
-  let fading = { from: null as Focus['lines'], to: null as Focus['lines'], since: 0 };
-  const FADE_MS = 400;
-  // by what's in them, as the page makes a new set of the same lines whenever it looks again
-  const same = (a: Focus['lines'], b: Focus['lines']) =>
-    a === b || (a?.size === b?.size && [...(a ?? [])].every((line) => b?.has(line)));
 
   $effect(() => {
-    if (!same(focus.lines, fading.to)) {
-      fading = { from: fading.to, to: focus.lines, since: performance.now() };
-      outgoing = labels;
-    }
+    // picking lines fades the rest back rather than cutting; the names going out step aside
+    if (frames.fade.retarget(focus.lines, performance.now())) outgoing = labels;
     void [focus.shown, focus.station, focus.train, focus.alone, inset];
-    dirty = true;
+    frames.dirty = true;
   });
-
-  const lensAt = (now: number): Focus => {
-    const progress = calm ? 1 : Math.min(1, (now - fading.since) / FADE_MS);
-    return { ...focus, previous: fading.from, fade: 1 - (1 - progress) ** 3 };
-  };
 
   // switching maps folds one into the other round the station in the middle, zooming as it
   // goes so the same stations stay in view
-  type Pin = { station: number; at: Point; zoom: [number, number] };
-  let morph = {
-    from: layouts.geographic,
-    to: layouts.geographic,
-    since: -Infinity,
-    pin: null as Pin | null
-  };
-  const MORPH_MS = 900;
-
-  const easeInOut = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
-  const morphAt = (now: number) =>
-    easeInOut(calm ? 1 : Math.min(1, (now - morph.since) / MORPH_MS));
-
-  function layoutAt(now: number): Layout {
-    const t = morphAt(now);
-    return t === 1 ? morph.to : between(morph.from, morph.to, t);
-  }
 
   /** How spread out some stations are on a map */
   function spread(layout: Layout, stations: number[]) {
@@ -264,10 +234,10 @@
 
   /** The station in the middle of the view, and the zoom that keeps what's around it in view */
   function pinFor(from: Layout, to: Layout): Pin {
-    const v = view();
+    const v = frames.view.view();
     const aim = toWorld(v, {
-      x: inset.left + (size.width - inset.left) / 2,
-      y: (size.height - inset.bottom) / 2
+      x: inset.left + (v.width - inset.left) / 2,
+      y: (v.height - inset.bottom) / 2
     });
     const station = from.at.reduce(
       (best, p, i) => (distance(p, aim) < distance(from.at[best], aim) ? i : best),
@@ -275,7 +245,7 @@
     );
     const inView = from.at.flatMap((p, i) => {
       const { x, y } = toScreen(v, p);
-      return x > inset.left && x < size.width && y > 0 && y < size.height - inset.bottom ? [i] : [];
+      return x > inset.left && x < v.width && y > 0 && y < v.height - inset.bottom ? [i] : [];
     });
     const k = inView.length > 1 ? (v.k * spread(from, inView)) / spread(to, inView) : v.k;
     return { station, at: toScreen(v, from.at[station]), zoom: [v.k, clamp(k, FURTHEST, CLOSEST)] };
@@ -283,14 +253,15 @@
 
   $effect(() => {
     const to = layouts[style];
-    if (to === morph.to) return;
+    if (to === frames.morph.to) return;
     // nothing's on screen yet, so there's nothing to fold
     if (!painted) {
-      morph = { from: to, to, since: -Infinity, pin: null };
+      frames.morph.jump(to);
       return;
     }
-    const from = layoutAt(performance.now());
-    morph = { from, to, since: performance.now(), pin: pinFor(from, to) };
+    const now = performance.now();
+    const from = frames.morph.layoutAt(now, calm);
+    frames.morph.start(to, now, pinFor(from, to), calm);
   });
 
   onMount(() => {
@@ -304,9 +275,8 @@
         event.type === 'wheel' ? event.ctrlKey || !inPage : !event.ctrlKey && !event.button
       )
       .on('zoom', (event) => {
-        transform = event.transform;
-        level = Math.log(transform.k / FURTHEST) / Math.log(CLOSEST / FURTHEST);
-        dirty = true;
+        frames.view.setTransform(event.transform);
+        level = Math.log(event.transform.k / FURTHEST) / Math.log(CLOSEST / FURTHEST);
         if (event.sourceEvent) onwander();
       });
     // d3 spots double taps as well, which phones don't send on as double clicks
@@ -314,8 +284,8 @@
       .call(behaviour)
       .on('dblclick.zoom', (event: MouseEvent | TouchEvent) => {
         const at = 'changedTouches' in event ? event.changedTouches[0] : event;
-        const spot = toWorld(view(), pointer(at));
-        fit(() => [spot], Math.min(CLOSEST, transform.k * 2.2));
+        const spot = toWorld(frames.view.view(), pointer(at));
+        fit(() => [spot], Math.min(CLOSEST, frames.view.transform.k * 2.2));
       });
 
     const observer = new ResizeObserver(resize);
@@ -332,34 +302,33 @@
       watchDensity();
     };
     watchDensity();
-    flyTo(START(size.width >= 600), 1, true);
-    document.fonts?.load('12px "Hammersmith One"').then(() => (dirty = true));
+    flyTo(START(frames.view.size.width >= 600), 1, true);
+    document.fonts?.load('12px "Hammersmith One"').then(() => (frames.dirty = true));
 
     let last = performance.now();
     let frame = requestAnimationFrame(function tick(now) {
       frame = requestAnimationFrame(tick);
-      const v = view();
-      const lens = lensAt(now);
-      const layout = layoutAt(now);
-      const morphing = morph.pin !== null;
+      if (!palette) return;
       // far out, trains crawl a pixel a second, so there's no need for 60 frames of it
-      const busy = dirty || morphing || lens.fade < 1 || focus.train !== null;
-      const every = busy ? 0 : 1000 / clamp(v.k * 160, 12, 60);
-      if (now - painted < every || !palette) return;
+      const busy = frames.busy(now, calm, focus.train !== null);
+      const every = busy ? 0 : 1000 / clamp(frames.view.transform.k * 160, 12, 60);
+      if (now - painted < every) return;
       const dt = Math.min(0.25, (now - last) / 1000);
       last = painted = now;
-      if (morph.pin) {
-        const { station, at, zoom } = morph.pin;
-        const k = zoom[0] * (zoom[1] / zoom[0]) ** morphAt(now);
+      const layout = frames.morph.layoutAt(now, calm);
+      if (frames.morph.pin) {
+        const { station, at, zoom } = frames.morph.pin;
+        const k = zoom[0] * (zoom[1] / zoom[0]) ** frames.morph.progressAt(now, calm);
         const p = layout.at[station];
         const pinned = zoomIdentity.translate(at.x - p.x * k, at.y - p.y * k).scale(k);
         select(top).call(behaviour.transform, pinned);
-        if (layout === morph.to) morph.pin = null;
+        if (layout === frames.morph.to) frames.morph.pin = null;
       }
       live.fleet.step(Date.now(), dt, layout);
       const followed = follow && focus.train ? live.fleet.trains.get(focus.train) : undefined;
       if (followed) {
-        const [w, h] = [size.width - inset.left, size.height - inset.bottom];
+        const v = frames.view.view();
+        const [w, h] = [v.width - inset.left, v.height - inset.bottom];
         const want = { x: inset.left + w / 2, y: h / 2 };
         const here = { x: followed.shown.x * v.k + v.x, y: followed.shown.y * v.k + v.y };
         const k = 1 - Math.exp(-dt / 0.35);
@@ -367,25 +336,36 @@
         // the whole network repaints on every nudge, so ignore the sub-pixel ones
         if (Math.hypot(dx, dy) > 0.75) select(top).call(behaviour.translateBy, dx / v.k, dy / v.k);
       }
-      if (dirty || morphing || lens.fade < 1) {
-        const network = paintNetwork(baseCtx, view(), layout, palette, lens, closed, inset);
+      // one plan for the frame: the base and the trains draw the same view, fade and layout
+      const plan = frames.plan(now, focus, calm);
+      if (plan.repaintBase) {
+        const network = paintNetwork(
+          baseCtx,
+          plan.view,
+          plan.layout,
+          palette,
+          plan.lens,
+          closed,
+          inset
+        );
         [stationHits, labels] = [network.hits, network.labels];
-        dirty = false;
+        frames.painted();
       }
       trainHits = paintTrains(
         topCtx,
-        view(),
-        layout,
+        plan.view,
+        plan.layout,
         palette,
-        lens,
+        plan.lens,
         live.fleet.trains.values(),
         calm ? 0 : now / 260,
         you
       );
       // names would only smear about while the map moves, so they step out and back
-      const named = (1 - 2 * morphAt(now)) ** 2;
-      if (lens.fade < 1) paintLabels(topCtx, palette, outgoing, (1 - lens.fade) * named);
-      paintLabels(topCtx, palette, labels, lens.fade * named);
+      const named = (1 - 2 * frames.morph.progressAt(now, calm)) ** 2;
+      if (plan.lens.fade < 1) paintLabels(topCtx, palette, outgoing, (1 - plan.lens.fade) * named);
+      else outgoing = [];
+      paintLabels(topCtx, palette, labels, plan.lens.fade * named);
     });
 
     return () => {
