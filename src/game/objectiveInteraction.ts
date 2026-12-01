@@ -1,8 +1,40 @@
 import type {Actor,GameSnapshot,ObjectiveSite} from './types';
 import {wallDistance} from './collision';
+import {isAirborne} from './jump';
 export const PLANT_SECONDS=3,BOMB_SECONDS=40,DEFUSE_SECONDS=10,KIT_DEFUSE_SECONDS=5;
 export const RESCUE_ROUND_SECONDS=180,DEMOLITION_ROUND_SECONDS=120;
 type Point={x:number;y?:number;z:number};
+/**
+ * Strict binding rule for plant/defuse progress. A progress session belongs
+ * to exactly one character that, on this tick, is still supplying a hold
+ * intent (the simulation's per-tick interaction set) AND remains planted
+ * and stationary. Releasing E removes the hold intent; locomotion, jump or
+ * a fall (airborne), a weapon switch initiated this tick, or a fresh shot /
+ * grenade / melee stamp break the binding. The resolver must clear progress
+ * and ownership on every failed check so a half-filled bar can never be
+ * inherited by the next actor.
+ */
+export function bombHoldStable(a:Actor,time:number,dt:number,switchBroken=false):boolean{
+ if(a.health<=0||a.moving||isAirborne(a)||switchBroken)return false;
+ // A shot/grenade/melee on this tick stamps shotTime with the tick time;
+ // the cancel lasts that single tick and the next held tick restarts.
+ if(time-a.shotTime<=dt*.9)return false;
+ return true;
+}
+/**
+ * Deterministic ranking for the single allowed defuser. A defuse kit shaves
+ * 3 m off the effective distance; actor id is the stable tie-break.
+ * botObjective and the authoritative tick resolver share this comparator so
+ * AI assignment and progress ownership can never select different actors.
+ */
+export function bombDefuserRank(a:Actor,b:Actor,bomb:Point):number{
+ const score=(u:Actor)=>Math.hypot(u.x-bomb.x,u.z-bomb.z)-(u.defuseKit?3:0);
+ return score(a)-score(b)||a.id-b.id;
+}
+export function chooseBombDefuser<T extends Actor>(candidates:readonly T[],bomb:Point):T|null{
+ if(candidates.length===0)return null;
+ return candidates.reduce((best,a)=>bombDefuserRank(a,best,bomb)<0?a:best,candidates[0]);
+}
 export function objectiveReachable(a:Point,b:Point,radius:number,height=1.5):boolean{
  const dx=b.x-a.x,dz=b.z-a.z,dy=(b.y??0)-(a.y??0),distance=Math.hypot(dx,dz);
  if(distance>radius||Math.abs(dy)>height)return false;
