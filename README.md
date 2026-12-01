@@ -12,6 +12,9 @@ A modern, responsive Tic Tac Toe web game built with HTML, CSS, and JavaScript �
 ## Features
 
 - **Interactive Gameplay**: Clickable grid with real-time win detection and draw handling.
+- **Undo Last Move**: Take back the most recent move — the board, current player, status text, win line, victory styles and particles are all restored to the state before that move (including undoing the final winning/drawing move so the game can continue). Shortcut: `Ctrl+Z` / `Cmd+Z`.
+- **Move Replay**: Re-watch the whole game move by move with timed steps. The win line appears only on the winning step and uses that player's color; when the replay finishes the board rests on the true final state and input is restored correctly.
+- **Safe Interruptions**: Starting a reset, undo or new replay while a replay is running cancels all scheduled step and animation timers, so stale callbacks never touch the board and no particle container or half-drawn win line is left behind.
 - **Customizable Colors**: Choose different colors for "X" and "O" using the in-app color pickers.
 - **Theme Toggle**: Switch between light and dark modes seamlessly.
 - **Audio Effects**: Built-in sounds for click, win, draw, and reset.
@@ -67,10 +70,12 @@ Located in the `assets/audio/` folder:
 
 ## How to Use
 
-- Click on a cell to make a move.
+- Click on a cell to make a move (or focus a cell with `Tab` and press `Enter`/`Space`).
 - Watch the game announce turns, wins, and draws.
+- Click **Undo** (or press `Ctrl+Z`/`Cmd+Z`) to take back the last move and correct it.
+- Click **Replay** to watch the completed line of play again, one move at a time.
 - Change player colors using the color pickers.
-- Click “Reset Game” to play again.
+- Click “Reset Game” to start over anytime (it also stops a replay in progress and clears the move history).
 - Toggle Light/Dark mode for a personalized experience.
 
 ## Additional Functionalities

@@ -248,23 +248,79 @@ h1 {
 }
 
 .buttons {
-    display: flex;
-    gap: 14px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
     justify-content: center;
     margin-top: 22px;
     width: 100%;
 }
 
-#reset, #theme-toggle {
-    flex: 1;
-    max-width: 160px;
-    padding: 11px 18px;
+.game-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    max-width: none;
+    padding: 11px 12px;
     font-size: 0.95em;
+    font-family: inherit;
     font-weight: 500;
+    line-height: 1.2;
     border: none;
     border-radius: 10px;
     cursor: pointer;
-    transition: background-color 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
+    min-height: 46px;
+    transition: background-color 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+
+.game-btn .btn-zh {
+    font-size: 0.78em;
+    font-weight: 400;
+    letter-spacing: 0.05em;
+    opacity: 0.85;
+}
+
+.game-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+}
+
+.game-btn:active:not(:disabled) {
+    transform: translateY(0);
+}
+
+.game-btn:focus-visible {
+    outline: 2px solid #3b82f6;
+    outline-offset: 2px;
+}
+
+.game-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    box-shadow: none;
+    transform: none;
+}
+
+#undo {
+    background-color: #f59e0b;
+    color: #1f2937;
+    box-shadow: 0 4px 12px rgba(245, 158, 11, 0.28);
+}
+
+#undo:hover:not(:disabled) {
+    background-color: #d97706;
+    box-shadow: 0 6px 16px rgba(245, 158, 11, 0.38);
+}
+
+#replay {
+    background-color: #8b5cf6;
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(139, 92, 246, 0.28);
+}
+
+#replay:hover:not(:disabled) {
+    background-color: #7c3aed;
+    box-shadow: 0 6px 16px rgba(139, 92, 246, 0.38);
 }
 
 #reset {
@@ -273,14 +329,9 @@ h1 {
     box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25);
 }
 
-#reset:hover {
+#reset:hover:not(:disabled) {
     background-color: #059669;
-    transform: translateY(-1px);
     box-shadow: 0 6px 16px rgba(16, 185, 129, 0.35);
-}
-
-#reset:active {
-    transform: translateY(0);
 }
 
 #theme-toggle {
@@ -289,14 +340,19 @@ h1 {
     box-shadow: 0 4px 12px rgba(59, 130, 246, 0.25);
 }
 
-#theme-toggle:hover {
+#theme-toggle:hover:not(:disabled) {
     background-color: #2563eb;
-    transform: translateY(-1px);
     box-shadow: 0 6px 16px rgba(59, 130, 246, 0.35);
 }
 
-#theme-toggle:active {
-    transform: translateY(0);
+/* While a replay runs the board is a view-only sequence. */
+#board.is-replaying .cell {
+    cursor: wait;
+}
+
+#board.is-replaying .cell:hover:not(.x):not(.o) {
+    background-color: var(--cell-bg);
+    transform: none;
 }
 
 footer {
@@ -352,12 +408,24 @@ footer {
         gap: 8px;
     }
     .buttons {
-        flex-direction: column;
-        align-items: center;
-        gap: 8px;
+        grid-template-columns: 1fr;
+        gap: 10px;
     }
-    #reset, #theme-toggle {
-        max-width: 100%;
+    .game-btn {
         width: 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #win-line {
+        transition: none;
+    }
+    .cell.x,
+    .cell.o,
+    #status.win {
+        animation: none;
+    }
+    .particle {
+        animation-duration: 0.01ms;
     }
 }
