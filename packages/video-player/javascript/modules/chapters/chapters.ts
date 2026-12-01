@@ -1,25 +1,58 @@
 import type Player from 'video.js/dist/types/player';
 import type { SourceOptions, IKPlayerOptions } from '../../interfaces';
-import { ChapterMarker, parseChaptersFromVTT } from './chapterMarkerProgressBar';
-import { prepareChaptersVttSrc, CleanupRegistry } from '../../utils';
+import { parseChaptersFromVTT, type ChapterMarker } from './vtt-chapters';
+import { ChapterSession, type ChapterLogger } from './chapter-session';
+import { CleanupRegistry } from '../../cleanup-registry';
+import { prepareChaptersVttSrc } from '../../utils';
+// Side effect: register the ChapterMarkersProgressBarControl Video.js
+// component referenced by name in mountChapters(). Kept here so importing the
+// chapters module directly (tests, alternate entries) also registers it.
+import './chapterMarkerProgressBar';
 
-interface ChapterTrackMetadata {
-  langCode: string;
-  chapterList: ChapterMarker[];
-  vttUrl: string;
-}
-
-// Map to store chapter tracks by language
-const chapterTracksCache = new Map<string, ChapterTrackMetadata>();
-
-// Cleanup registry for per-chapter resources (tracks, labels, progress bar)
-let perChapterCleanup: CleanupRegistry | null = null;
-
-// Cleanup registry for persistent resources (subtitle sync listener)
-let persistentCleanup: CleanupRegistry | null = null;
+/** Debounce for subtitle `change` events; the session itself is latest-wins. */
+const SUBTITLE_SWITCH_DEBOUNCE_MS = 50;
 
 /**
- * Clean up existing chapter text tracks from the player.
+ * Per-player chapter runtime. A new runtime is created lazily for each player
+ * instance (so multiple players on one page never share chapter state), and a
+ * fresh {@link ChapterSession} is installed for every video source.
+ */
+interface ChapterRuntime {
+  player: Player;
+  /** Session bound to the current video source; null before the first init. */
+  session: ChapterSession | null;
+  /** Listeners owned by the currently mounted chapter set (cuechange, …). */
+  perChapterCleanup: CleanupRegistry | null;
+  /**
+   * Resources owned by the current source wiring: the subtitle-track `change`
+   * listener and the debounce/attach timers. Disposed and replaced on every
+   * source change so old listeners/timers can never fire into a new source.
+   */
+  sourceCleanup: CleanupRegistry;
+}
+
+const runtimes = new WeakMap<Player, ChapterRuntime>();
+
+function getRuntime(player: Player): ChapterRuntime {
+  let runtime = runtimes.get(player);
+  if (!runtime) {
+    runtime = {
+      player,
+      session: null,
+      perChapterCleanup: null,
+      sourceCleanup: new CleanupRegistry(),
+    };
+    runtimes.set(player, runtime);
+  }
+  return runtime;
+}
+
+function getChapterLogger(player: Player): ChapterLogger {
+  return player.log as unknown as ChapterLogger;
+}
+
+/**
+ * Remove existing chapter text tracks of kind `chapters` from the player.
  */
 function cleanupChapterTextTracks(player: Player): void {
   const playerWithTextTracks = player as unknown as {
@@ -36,7 +69,7 @@ function cleanupChapterTextTracks(player: Player): void {
 }
 
 /**
- * Clean up existing chapter label display from the control bar.
+ * Remove the chapter label display from the control bar.
  */
 function cleanupChapterLabelDisplay(player: Player): void {
   const playerWithQuery = player as unknown as {
@@ -53,114 +86,73 @@ function cleanupChapterLabelDisplay(player: Player): void {
 }
 
 /**
- * Clean up all chapter-related components from the player.
- * Removes chapter text tracks, label display, progress bar control, and per-chapter event listeners.
- * Does NOT clean up persistent listeners (like subtitle sync).
+ * Tear down the chapter UI for the active language/source: chapter text
+ * tracks, the control-bar label, per-chapter listeners and the progress-bar
+ * marker control. Safe to call repeatedly; leaves the subtitle sync listener
+ * alone (that lives in `sourceCleanup`).
  */
-function cleanupChapters(player: Player): void {
+function cleanupChapterUi(player: Player, runtime: ChapterRuntime): void {
   cleanupChapterTextTracks(player);
   cleanupChapterLabelDisplay(player);
 
-  // Dispose per-chapter cleanups (cuechange listeners, etc.)
-  if (perChapterCleanup) {
-    perChapterCleanup.dispose();
-    perChapterCleanup = null;
+  if (runtime.perChapterCleanup) {
+    runtime.perChapterCleanup.dispose();
+    runtime.perChapterCleanup = null;
   }
 
   const existing = player.getChild('ChapterMarkersProgressBarControl');
   if (existing) {
-    existing.dispose();
-  }
-}
-
-/**
- * Clean up ALL chapter resources including persistent listeners.
- * Should be called when completely removing chapters (e.g., new source).
- */
-function cleanupAllChapters(player: Player): void {
-  cleanupChapters(player);
-
-  // Dispose persistent cleanups (subtitle sync listener)
-  if (persistentCleanup) {
-    persistentCleanup.dispose();
-    persistentCleanup = null;
-  }
-}
-
-
-/**
- * Load chapters for a specific language
- */
-async function loadChaptersForLanguage(
-  player: Player,
-  vttUrl: string,
-  langCode: string = 'en'
-): Promise<ChapterMarker[]> {
-  // Check cache first
-  if (chapterTracksCache.has(langCode)) {
-    return chapterTracksCache.get(langCode)!.chapterList;
-  }
-
-  try {
-    const res = await fetch(vttUrl);
-    if (res.status === 202) {
-      player.log(`Chapters for ${langCode} are still being generated`);
-      return [];
+    try {
+      existing.dispose();
+    } catch {
+      // The control may already be torn down with the player.
     }
-    if (!res.ok) {
-      player.log.warn(`Chapter VTT fetch failed for ${langCode} with status: (${res.status})`);
-      return [];
-    }
-    const data = await res.text();
-    const chapterList = parseChaptersFromVTT(data);
-
-    // Cache the chapters
-    chapterTracksCache.set(langCode, { langCode, chapterList, vttUrl });
-
-    return chapterList;
-  } catch (e) {
-    player.log.error(`Failed to fetch chapters for ${langCode}: ${e}`);
-    return [];
   }
 }
 
 /**
- * Switch chapters to match the active subtitle language
+ * Begin a new video-source generation for a player: invalidate the previous
+ * source's chapter session (so its in-flight loads/switches are discarded),
+ * remove its chapter UI and release the subtitle sync listener/timers.
+ * Returns the runtime whose `sourceCleanup` is now fresh.
  */
-let isSwitchingChapters = false;
+function resetChapterSource(player: Player): ChapterRuntime {
+  const runtime = getRuntime(player);
 
-async function switchChaptersLanguage(
+  // Invalidate first: any continuation from the old source's requests sees the
+  // session as inactive and stops before caching or applying.
+  runtime.session?.invalidate();
+  runtime.session = null;
+
+  cleanupChapterUi(player, runtime);
+
+  // Removes the previous source's textTrack 'change' listener and clears any
+  // pending debounce/attach timers.
+  runtime.sourceCleanup.dispose();
+  runtime.sourceCleanup = new CleanupRegistry();
+
+  return runtime;
+}
+
+/**
+ * Mount a chapter list into the player: one `chapters` text track with cues,
+ * the control-bar label (cuechange-driven) and the progress-bar marker control.
+ * The previous chapter UI is torn down first, so a language swap never leaves
+ * duplicate tracks, labels or controls.
+ */
+function mountChapters(
   player: Player,
+  runtime: ChapterRuntime,
+  chapterList: ChapterMarker[],
   langCode: string
-): Promise<void> {
-  if (isSwitchingChapters) {
-    return; // Prevent concurrent switches
+): void {
+  // Always swap from a clean slate. The session serializes swaps, but this
+  // makes the mount itself idempotent even if called directly.
+  cleanupChapterUi(player, runtime);
+
+  if (chapterList.length === 0) {
+    return;
   }
-
-  isSwitchingChapters = true;
-  try {
-    const metadata = chapterTracksCache.get(langCode);
-
-    if (!metadata) {
-      player.log.warn(`No chapter track found for language: ${langCode}`);
-      return;
-    }
-
-    // Clean up existing chapters
-    cleanupChapters(player);
-
-    // Apply new chapters
-    applyChaptersToPlayer(player, metadata.chapterList);
-  } finally {
-    isSwitchingChapters = false;
-  }
-}
-
-/**
- * Apply chapter list to player (extracted for reuse)
- */
-function applyChaptersToPlayer(player: Player, chapterList: ChapterMarker[]): void {
-  if (chapterList.length === 0) return;
 
   try {
     const trackEl = player.addRemoteTextTrack(
@@ -171,47 +163,65 @@ function applyChaptersToPlayer(player: Player, chapterList: ChapterMarker[]): vo
       false
     ) as unknown as HTMLTrackElement;
 
+    const chaptersTrack = trackEl.track;
+
     chapterList.forEach((chapter) => {
       const cue = new VTTCue(chapter.startTime, chapter.endTime, chapter.label);
-      trackEl.track.addCue(cue);
+      chaptersTrack.addCue(cue);
     });
 
-    setupChapterLabelDisplay(player, trackEl.track);
+    setupChapterLabelDisplay(player, runtime, chaptersTrack);
 
-    // Update the chapters button
+    // Update the chapters button so its menu reflects the new track.
     const controlBar = player.getChild('ControlBar');
     if (controlBar) {
-      const chaptersButton = controlBar.getChild('ChaptersButton');
-      if (chaptersButton && typeof (chaptersButton as any).update === 'function') {
-        (chaptersButton as any).update();
+      const chaptersButton = controlBar.getChild('ChaptersButton') as unknown as
+        | { update?: () => void }
+        | null
+        | undefined;
+      if (chaptersButton && typeof chaptersButton.update === 'function') {
+        chaptersButton.update();
       }
     }
   } catch (e) {
-    player.log.warn(`Failed to create chapter text track: ${e}`);
+    player.log.warn(`Failed to create chapter text track for ${langCode}: ${e}`);
   }
 
-  const existing = player.getChild('ChapterMarkersProgressBarControl');
-  if (existing) {
-    existing.dispose();
+  const existingControl = player.getChild('ChapterMarkersProgressBarControl');
+  if (existingControl) {
+    try {
+      existingControl.dispose();
+    } catch {
+      // ignore
+    }
   }
   player.addChild('ChapterMarkersProgressBarControl', { chapters: chapterList });
 }
 
 /**
- * Setup listener for subtitle track changes to switch chapters accordingly
+ * Setup the listener that switches chapters to match the active subtitle
+ * language. All listeners/timers are registered on the runtime's source
+ * registry and removed when the source changes.
  */
-function setupSubtitleChapterSync(player: Player): void {
-  // Initialize persistent cleanup registry if needed
-  if (!persistentCleanup) {
-    persistentCleanup = new CleanupRegistry();
-  }
+function setupSubtitleChapterSync(
+  player: Player,
+  runtime: ChapterRuntime,
+  session: ChapterSession,
+  languageUrls: ReadonlyMap<string, string>
+): void {
+  let pendingTimer: ReturnType<typeof setTimeout> | null = null;
 
-  let currentChapterLang = 'base';
-  let pendingSwitch: number | null = null;
+  const clearPendingTimer = () => {
+    if (pendingTimer !== null) {
+      clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+  };
+  runtime.sourceCleanup.register(clearPendingTimer);
 
   const handler = () => {
-    // Get fresh reference to textTracks inside handler to avoid stale references
-    // when source changes and textTracks are cleared/reset
+    // Get a fresh reference to textTracks inside the handler to avoid stale
+    // references when source changes reset/clear the TextTrackList.
     const currentTextTracks = player.textTracks();
     if (!currentTextTracks || player.isDisposed()) {
       return;
@@ -219,53 +229,54 @@ function setupSubtitleChapterSync(player: Player): void {
 
     let targetLang = 'base';
 
-    // Check for active subtitle track
-    // TextTrackList is array-like, iterate using index access
+    // Find the active subtitle/caption track. TextTrackList is array-like.
     const textTracksList = currentTextTracks as unknown as TextTrack[];
     for (let i = 0; i < textTracksList.length; i++) {
       const track = textTracksList[i];
-
-      // Find the active subtitle track
-      if ((track.kind === 'subtitles' || track.kind === 'captions') && track.mode === 'showing') {
-        targetLang = track.language || 'en';
+      if (
+        (track.kind === 'subtitles' || track.kind === 'captions') &&
+        track.mode === 'showing'
+      ) {
+        targetLang = (track.language || 'en').toLowerCase();
         break;
       }
     }
 
-    // normalize base language fallback
-    if (!chapterTracksCache.has(targetLang) && chapterTracksCache.has('base')) {
+    // Normalize: a language without a translated chapter VTT falls back to
+    // the source's base chapters.
+    if (!languageUrls.has(targetLang) && languageUrls.has('base')) {
       targetLang = 'base';
     }
 
-    // Skip if already on this language
-    if (targetLang === currentChapterLang) {
+    // The session already shows this language (its latest winning switch).
+    if (targetLang === session.currentLang) {
       return;
     }
 
-    // Debounce to avoid rapid switching
-    if (pendingSwitch !== null) {
-      clearTimeout(pendingSwitch);
-    }
-
-    pendingSwitch = window.setTimeout(() => {
-      pendingSwitch = null;
-      if (player.isDisposed() || !chapterTracksCache.has(targetLang)) {
+    // Debounce rapid track-change events; the session's monotonic token is the
+    // ultimate latest-request-wins guard.
+    clearPendingTimer();
+    pendingTimer = setTimeout(() => {
+      pendingTimer = null;
+      if (player.isDisposed() || !session.isActive) {
         return;
       }
-
-      currentChapterLang = targetLang;
-      switchChaptersLanguage(player, targetLang).catch((err) => {
+      const url = languageUrls.get(targetLang);
+      session.switchTo(targetLang, url).catch((err) => {
         player.log.warn('Chapter switch failed:', err);
       });
-    }, 50); // Small delay to let Video.js finish internal updates
+    }, SUBTITLE_SWITCH_DEBOUNCE_MS);
   };
 
-  // Defer listener setup to next tick to ensure TextTrackList is stable
-  setTimeout(() => {
-    if (player.isDisposed()) return;
+  // Defer listener setup to the next tick to ensure the TextTrackList is
+  // stable. The timer is tracked so a source change cancels it.
+  runtime.sourceCleanup.registerTimeout(() => {
+    if (player.isDisposed() || !session.isActive) {
+      return;
+    }
 
     const textTracks = player.textTracks();
-    persistentCleanup!.registerEventListener(
+    runtime.sourceCleanup.registerEventListener(
       textTracks as unknown as EventTarget,
       'change',
       handler
@@ -275,16 +286,20 @@ function setupSubtitleChapterSync(player: Player): void {
 }
 
 /**
- * Setup chapter label display in the control bar.
+ * Setup the chapter label display in the control bar.
  * Displays the current chapter name and updates on cuechange events.
  */
-function setupChapterLabelDisplay(player: Player, chaptersTrack: TextTrack): void {
+function setupChapterLabelDisplay(
+  player: Player,
+  runtime: ChapterRuntime,
+  chaptersTrack: TextTrack
+): void {
   const playerWithQuery = player as unknown as {
     $(selector: string): HTMLElement | null;
   };
 
   const controlBarChapterHolder =
-    (playerWithQuery.$('.vjs-control-bar-chapter-display') as HTMLElement) ||
+    (playerWithQuery.$('.vjs-control-bar-chapter-display') as HTMLElement | null) ||
     document.createElement('div');
   controlBarChapterHolder.setAttribute('class', 'vjs-control-bar-chapter-display');
 
@@ -304,7 +319,7 @@ function setupChapterLabelDisplay(player: Player, chaptersTrack: TextTrack): voi
 
   const cueChangeHandler = () => {
     // Safari needs Array.from() for activeCues
-    const activeCues = Array.from(chaptersTrack.activeCues);
+    const activeCues = Array.from(chaptersTrack.activeCues ?? []);
     if (activeCues.length > 0) {
       const cue = activeCues[0] as VTTCue;
       controlBarChapterHolder.innerText = cue.text || '';
@@ -313,86 +328,128 @@ function setupChapterLabelDisplay(player: Player, chaptersTrack: TextTrack): voi
     }
   };
 
-  // Register the cuechange listener with per-chapter cleanup registry
-  if (!perChapterCleanup) {
-    perChapterCleanup = new CleanupRegistry();
+  // Owned by the current chapter set and disposed on every language/source swap.
+  if (!runtime.perChapterCleanup) {
+    runtime.perChapterCleanup = new CleanupRegistry();
   }
-  perChapterCleanup.registerEventListener(chaptersTrack, 'cuechange', cueChangeHandler);
+  runtime.perChapterCleanup.registerEventListener(
+    chaptersTrack,
+    'cuechange',
+    cueChangeHandler
+  );
   cueChangeHandler();
+}
+
+function waitForLoadedMetadata(player: Player): Promise<void> {
+  return new Promise((resolve) => {
+    if (player.readyState() > 0) {
+      resolve();
+      return;
+    }
+    player.one('loadedmetadata', () => resolve());
+  });
+}
+
+/**
+ * Install the session for the current source generation. If a stale
+ * overlapping initialization installed a session in the meantime, retire it
+ * so its in-flight loads/switches can never apply to the newer source.
+ */
+function installSession(runtime: ChapterRuntime, session: ChapterSession): void {
+  if (runtime.session && runtime.session !== session) {
+    runtime.session.invalidate();
+  }
+  runtime.session = session;
 }
 
 /**
  * Initialize chapter markers for the video player.
- * Supports three methods:
- * 1. Auto-generate: chapters: true (with optional translations)
- * 2. VTT URL: chapters: { url: string }
- * 3. Manual object: chapters: { [timeInSec]: title }
+ *
+ * Supports three entry behaviors:
+ * 1. Auto-generate: `chapters: true` (with optional translated chapter VTTs,
+ *    synced to the active subtitle language via latest-request-wins switches).
+ * 2. Manual VTT URL: `chapters: { url: string }`.
+ * 3. Manual object: `chapters: { [timeInSec]: title }`.
+ *
+ * The chapter cache and all in-flight loads are bound to the current source:
+ * every call (typically one per `loadstart`) tears down the previous source's
+ * session and invalidates its pending results.
  */
 export async function initChapterMarkers(
   player: Player,
   source: SourceOptions | SourceOptions[] | null,
   ikGlobalSettings: IKPlayerOptions
 ): Promise<void> {
+  // New source generation: clean up old chapter UI/listeners and invalidate
+  // every load/switch started for the previous source.
+  const runtime = resetChapterSource(player);
 
-  // Clean up ALL chapters including persistent listeners for new source
-  cleanupAllChapters(player);
-
-  // Clear cache for new source
-  chapterTracksCache.clear();
-
-  if (!source) return;
+  if (!source) {
+    return;
+  }
 
   const src = Array.isArray(source) ? source[0] : source;
-  if (!src.chapters) return;
-
-  let chapterList: ChapterMarker[] = [];
-
-  function waitForLoadedMetadata(player: Player): Promise<void> {
-    return new Promise((resolve) => {
-      if (player.readyState() > 0) {
-        resolve();
-        return;
-      }
-      player.one('loadedmetadata', () => resolve());
-    });
+  if (!src || !src.chapters) {
+    return;
   }
 
   await waitForLoadedMetadata(player);
 
+  // The session for THIS source generation. The URL map is populated by the
+  // auto-generate branch and read lazily by the subtitle sync handler.
+  const languageUrls = new Map<string, string>();
+  const session = new ChapterSession({
+    parseVtt: parseChaptersFromVTT,
+    fetch: (url, init) => fetch(url, init),
+    apply: (chapterList, langCode) => mountChapters(player, runtime, chapterList, langCode),
+    log: getChapterLogger(player),
+    resolveUrl: (langCode) => languageUrls.get(langCode),
+  });
+  installSession(runtime, session);
+
+  // This initialization is current only while its own session is still the
+  // runtime's active session (a newer overlapping init replaces/invalidates it).
+  const isCurrentGeneration = (): boolean =>
+    !player.isDisposed() && runtime.session === session && session.isActive;
+
   if (typeof src.chapters === 'object' && 'url' in src.chapters) {
-    // Manual VTT URL - load directly
-    try {
-      let vttUrl = src.chapters.url;
+    // ─── Entry 2: Manual VTT URL ────────────────────────────────────────────
+    let vttUrl = src.chapters.url;
 
-      if (ikGlobalSettings.signerFn) {
-        try {
-          vttUrl = await ikGlobalSettings.signerFn(vttUrl);
-        } catch (err) {
-          player.log.error(`Failed to sign chapter VTT URL: ${err instanceof Error ? err.message : String(err)}`);
-          return;
-        }
-      }
-
-      const res = await fetch(vttUrl);
-      if (!res.ok) {
-        player.log.warn(`VTT fetch failed with status: (${res.status}); skipping chapters.`);
+    if (ikGlobalSettings.signerFn) {
+      try {
+        vttUrl = await ikGlobalSettings.signerFn(vttUrl);
+      } catch (err) {
+        player.log.error(
+          `Failed to sign chapter VTT URL: ${err instanceof Error ? err.message : String(err)}`
+        );
         return;
       }
-      const data = await res.text();
-      chapterList = parseChaptersFromVTT(data);
-    } catch (e) {
-      player.log.error(`Failed to fetch chapters VTT: ${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    if (!isCurrentGeneration()) {
       return;
     }
-  } else if (typeof src.chapters === 'object') {
-    // Manual chapter object - convert to ChapterMarker[]
+
+    // Routed through the session so the fetch is deduplicated/tracked and a
+    // source change mid-fetch invalidates the result.
+    await session.switchTo('manual-url', vttUrl);
+    return;
+  }
+
+  if (typeof src.chapters === 'object') {
+    // ─── Entry 3: Manual chapter object ─────────────────────────────────────
+    if (!isCurrentGeneration()) {
+      return;
+    }
+
     const entries = Object.entries(src.chapters)
       .map(([time, label]) => ({ startTime: Number(time), label: String(label) }))
       .sort((a, b) => a.startTime - b.startTime);
 
     const duration = player.duration() || 0;
 
-    chapterList = entries.map((entry, index) => {
+    const chapterList: ChapterMarker[] = entries.map((entry, index) => {
       const endTime =
         index < entries.length - 1
           ? entries[index + 1].startTime
@@ -403,34 +460,50 @@ export async function initChapterMarkers(
         label: entry.label,
       };
     });
-  } else if (src.chapters === true) {
-    // Auto-generate chapters with translations support
+
+    if (chapterList.length > 0) {
+      mountChapters(player, runtime, chapterList, 'manual');
+    }
+    return;
+  }
+
+  if (src.chapters === true) {
+    // ─── Entry 1: Auto-generate chapters with translations ────────────────────
     try {
       const { baseUrl, translatedUrls } = await prepareChaptersVttSrc(src, ikGlobalSettings);
 
-      // Load base language chapters
-      chapterList = await loadChaptersForLanguage(player, baseUrl, 'base');
+      languageUrls.set('base', baseUrl);
+      for (const [langCode, url] of translatedUrls.entries()) {
+        languageUrls.set(langCode, url);
+      }
 
-      // Pre-load translated chapters in background
+      if (!isCurrentGeneration()) {
+        return;
+      }
+
+      // Load + mount the base (default) chapters through the latest-wins
+      // switch path so the session's applied language is initialized.
+      await session.switchTo('base', baseUrl);
+
+      // A newer source init may have taken over while the base load settled.
+      if (!isCurrentGeneration()) {
+        return;
+      }
+
+      // Pre-load translated chapters in the background so switching to a
+      // subtitle language is a cache hit. Each load is bound to this source
+      // session and cannot leak into a later source's cache.
       if (translatedUrls.size > 0) {
         for (const [langCode, url] of translatedUrls.entries()) {
-          // Load in background without blocking
-          loadChaptersForLanguage(player, url, langCode).catch(err => {
+          session.loadLanguage(langCode, url).catch((err) => {
             player.log.warn(`Failed to pre-load chapters for ${langCode}:`, err);
           });
         }
 
-        // Setup subtitle-chapter synchronization
-        setupSubtitleChapterSync(player);
+        setupSubtitleChapterSync(player, runtime, session, languageUrls);
       }
     } catch (e) {
       player.log.error(`Failed to fetch default chapters VTT: ${e}`);
-      return;
     }
-  }
-
-  // Apply the base/default chapters
-  if (chapterList.length > 0) {
-    applyChaptersToPlayer(player, chapterList);
   }
 }

@@ -9,6 +9,9 @@ import type { AugmentedSourceOptions } from './interfaces/AugementedSourceOption
 import { PlaylistManager } from './modules/playlist/playlist-manager';
 import { SeekThumbnailsManager } from './modules/seek-thumbnails/seek-thumbnails-manager';
 import { initChapterMarkers } from './modules/chapters/chapters';
+// Registers the ChapterMarkersProgressBarControl Video.js component used by
+// the chapters module (chapters.ts references it by name at addChild time).
+import './modules/chapters/chapterMarkerProgressBar';
 import './modules/recommendations-overlay/recommendations-overlay';
 import { ShoppableManager } from './modules/shoppable/shoppable-manager';
 import { validateIKPlayerOptions, CleanupRegistry } from './utils';
