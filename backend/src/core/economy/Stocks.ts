@@ -398,7 +398,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /** Round to 2 decimal places */
-function round2(n: number): number {
+export function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
@@ -467,13 +467,17 @@ export class StockMarket {
   private _orderHistory: StockOrder[];
   private _indices: MarketIndex[];
   private _day: number;
+  // Injectable Gaussian RNG. Defaults to the real Box-Muller generator; tests
+  // inject a deterministic one so day advances are reproducible.
+  private readonly _gaussian: (mean: number, stddev: number) => number;
 
-  constructor() {
+  constructor(gaussian?: (mean: number, stddev: number) => number) {
     this._listings = new Map();
     this._positions = new Map();
     this._orderHistory = [];
     this._indices = [];
     this._day = HISTORY_SEED_DAYS;
+    this._gaussian = gaussian ?? gaussianRandom;
 
     this._initListings();
     this._initIndices();
@@ -568,15 +572,24 @@ export class StockMarket {
   /**
    * Advance the market one tick (called once per game day).
    * Applies random walk with beta weighting and economic phase drift.
+   *
+   * The CURRENT price of every listing — including any player-trade impact
+   * applied during the previous day — is treated as the authoritative
+   * previous close: evolution always starts from `listing.price`, so trade
+   * shocks can never be overwritten by a stale baseline.
+   *
+   * A missing/unknown economic phase falls back to the "stable" drift
+   * instead of crashing.
    */
-  update(day: number, economicPhase: string): void {
+  update(day: number, economicPhase?: string | null): void {
     this._day = day;
 
-    const phaseDrift = PHASE_DRIFT[economicPhase] ?? PHASE_DRIFT["stable"];
+    const phaseDrift =
+      (economicPhase && PHASE_DRIFT[economicPhase]) || PHASE_DRIFT["stable"];
 
     // Market-wide factor adds correlation across all stocks
     // Tighter sigma so market shocks are meaningful but not destructive
-    const marketFactor = gaussianRandom(phaseDrift, 0.008);
+    const marketFactor = this._gaussian(phaseDrift, 0.008);
 
     for (const [ticker, listing] of this._listings) {
       const prevPrice = listing.price;
@@ -584,7 +597,7 @@ export class StockMarket {
 
       // ── 1. Stock-specific noise: ±1.2% base × beta ──────────
       const stockDailyVol = 0.012 * listing.beta;
-      const stockSpecific = gaussianRandom(0, stockDailyVol);
+      const stockSpecific = this._gaussian(0, stockDailyVol);
 
       // ── 2. Market correlation component ─────────────────────
       const marketComponent = marketFactor * listing.beta;
@@ -922,6 +935,37 @@ export class StockMarket {
   setPrice(ticker: string, price: number): void {
     const listing = this._listings.get(ticker);
     if (listing) listing.price = price;
+  }
+
+  /**
+   * Apply a player trade's market impact and make the resulting price the
+   * listing's authoritative new current price.
+   *
+   * Because the impact is computed from and written back to `listing.price`,
+   * repeated trades within the same game day accumulate on top of each
+   * other, and the next `update()` (day advance) picks this price up as the
+   * previous close — the shock is never rolled back to an older baseline.
+   *
+   * @returns the post-impact execution price (>= the hard floor of 0.01)
+   */
+  applyTradeImpact(
+    ticker: string,
+    action: "buy" | "sell",
+    impactFraction: number
+  ): number {
+    const listing = this._listings.get(ticker);
+    if (!listing) {
+      throw new Error(`Ticker "${ticker}" not found`);
+    }
+
+    const direction = action === "buy" ? 1 : -1;
+    const executedPrice = Math.max(
+      listing.price * (1 + direction * impactFraction),
+      0.01
+    );
+
+    listing.price = executedPrice;
+    return executedPrice;
   }
 
   // ── Portfolio helpers for per-player tracking ───────────────
