@@ -14,7 +14,6 @@ import { createStore } from 'zustand/vanilla';
 import type { StoreApi } from 'zustand/vanilla';
 
 import type {
-  Accessor,
   AcceptedEdge,
   AcceptedGraph,
   AccessibilityConfig,
@@ -77,6 +76,7 @@ import type {
   SearchResult,
   SelectionState,
   SimulationConfig,
+  StyledAccessor,
   SubgraphSpec,
   ThemeInput,
   TimelinePlayback,
@@ -119,7 +119,12 @@ import { OrbitOperationError, graphErrorToError, isFatalGraphError } from './err
 import { validateSnapshot } from './validate';
 import { Reconciler } from './reconciler';
 import type { ReconcileResult } from './reconciler';
-import { parseColor, projectColors, projectSizes } from './projection';
+import {
+  deriveColorChannel,
+  deriveSizeChannel,
+  parseColor,
+} from './projection';
+import type { DeriveChannel } from './projection';
 import type { RGBA } from './projection';
 import { dedupeFirstOccurrence, orderByAcceptedBase, toggleId, unionIds } from './selection';
 import { buildAdjacency, buildIncidence, neighborsOf } from './adjacency';
@@ -158,8 +163,20 @@ import {
 } from './columnar';
 import { WorkerLane } from './worker/lane';
 import type { WorkerFactoryOption } from './worker/lane';
-import type { DeriveColumnarRequest, DeriveColumnarResult } from './worker/runtime';
-import { collectTransfers, encodeStringTable } from './workerProtocol';
+import type {
+  DeriveChannelSpec,
+  DeriveChannelsRequest,
+  DeriveChannelsResult,
+  DeriveColumnarRequest,
+  DeriveColumnarResult,
+} from './worker/runtime';
+import { collectTransfers, encodeStringTable, judgeEpoch } from './workerProtocol';
+import {
+  descriptorKey,
+  evaluateFieldAccessor,
+  isFieldAccessor,
+} from './descriptors';
+import type { FieldAccessor } from './descriptors';
 import type { EdgePairCounters } from './edgeIdentity';
 import {
   canonicalFilterKey,
@@ -403,15 +420,18 @@ export interface CreateGraphInstanceOptions<
    */
   imageResolver?: ImageResolver;
   /**
-   * Execution mode. Current worker cargo is columnar ACCEPTANCE: validation,
-   * deduplication, and link resolution run off-thread, then land through
-   * revision-gated async admission. 'main' (default) keeps every
-   * columnar ingest synchronous; 'auto' and 'worker' route columnar data
-   * through the worker lane when it boots — an unavailable lane degrades
-   * to 'main' with one `worker-unavailable` info diagnostic under 'auto'
-   * and an ERROR diagnostic under 'worker'. Columnar acceptance may still
-   * fall back because it has no worker-required mode; channel projection
-   * remains on the main thread.
+   * Execution mode. Worker cargo is columnar ACCEPTANCE (validation,
+   * deduplication, and link resolution) and columnar CHANNEL PROJECTION
+   * (descriptor-driven `nodeColor`/`nodeSize`/`linkColor`/`linkWidth`
+   * derivation), both run off-thread and land through revision-gated async
+   * admission. 'main' (default) keeps every columnar ingest and channel
+   * derivation synchronous; 'auto' and 'worker' route them through the worker
+   * lane when it boots — an unavailable lane degrades to 'main' with one
+   * `worker-unavailable` info diagnostic under 'auto' and an ERROR diagnostic
+   * under 'worker'. Both cargoes fall back to the main lane because neither
+   * has a worker-required mode; the synchronous projection is always the
+   * correctness baseline this update, and the worker reply is a
+   * byte-identical refinement.
    */
   execution?: 'auto' | 'main' | 'worker';
   /** Worker construction tri-option (URL / factory / inline
@@ -1584,10 +1604,13 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
   let timelineSessionSeq = 0;
 
   // --- styling & config state (current desired values) ---
-  let nodeColor: Accessor<GraphNode<N>, string> | Scale<string, N> | undefined;
-  let nodeSize: Accessor<GraphNode<N>, number> | Scale<number, N> | undefined;
-  let linkColor: Accessor<AcceptedEdge<E>, string> | undefined;
-  let linkWidth: Accessor<AcceptedEdge<E>, number> | undefined;
+  // A channel value may be a constant, a caller function, a Scale descriptor, or
+  // a serializable FieldAccessor descriptor. Only descriptors are eligible for
+  // the columnar worker lane (functions cannot cross a thread boundary).
+  let nodeColor: StyledAccessor<GraphNode<N>, string> | Scale<string, N> | undefined;
+  let nodeSize: StyledAccessor<GraphNode<N>, number> | Scale<number, N> | undefined;
+  let linkColor: StyledAccessor<AcceptedEdge<E>, string> | undefined;
+  let linkWidth: StyledAccessor<AcceptedEdge<E>, number> | undefined;
   let layout: LayoutKind = 'force';
   /** An embedded layout restored before readiness freezes its first replay,
    * matching a restore performed against an already-mounted engine. */
@@ -1713,20 +1736,46 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
   /** columnar lane: the ONE rejection diagnostic for the last
    * data-carrying update (cleared on any successful data acceptance). */
   let columnarDiags: readonly GraphDiagnostic[] = [];
-  // --- worker lane: columnar acceptance off-thread. ------------------------
+  // --- worker lane: columnar acceptance + channel derivation off-thread. ----
   /** D7 read-once execution mode; 'main' short-circuits everything. */
   const executionMode: 'auto' | 'main' | 'worker' = opts.execution ?? 'main';
   let workerLane: WorkerLane | null = null;
   let workerDiags: readonly GraphDiagnostic[] = [];
   let workerUnavailableReported = false;
+  /** One-shot guard for a FUTURE-epoch reply (a protocol violation). */
+  let workerProtocolViolationReported = false;
   /** Monotonic supersession token: only the LATEST in-flight columnar
    * acceptance may land (I1 discipline — epochs, never references). */
   let pendingDeriveToken = 0;
+  /** Model acceptance EPOCH: advanced whenever a channel derivation's inputs
+   * move (accepted data / scope / stage-3 rewrite / a channel's own value).
+   * Every channel request is stamped with it; a reply behind the current one
+   * is STALE (dropped, never written to state), a reply AHEAD of it is a
+   * protocol violation. This is the wire epoch the spec names. */
+  let deriveEpoch = 0;
+  /** Last epoch whose channel result actually landed, per channel — a late
+   * reply from an older epoch is superseded even if the acceptance epoch
+   * happens to have wrapped back (defensive; epochs only ever grow). */
+  const channelAppliedEpoch: Record<DeriveChannel, number> = {
+    nodeColor: -1,
+    nodeSize: -1,
+    linkColor: -1,
+    linkWidth: -1,
+  };
+  /** Per-channel in-flight marker: at most ONE request per channel (the
+   * throttled class coalesces latest-wins, so a newer request aborts the
+   * older). Keyed by channel; the lane's ledger does the actual supersession. */
+  const channelInFlight: Record<DeriveChannel, boolean> = {
+    nodeColor: false,
+    nodeSize: false,
+    linkColor: false,
+    linkWidth: false,
+  };
 
   /** Boot-or-degrade decision, made synchronously at the update boundary.
    * Unavailable ⇒ ONE diagnostic (info under 'auto' — the documented
    * fallback; error under 'worker' — the caller demanded threads) and the
-   * main lane owns every subsequent columnar ingest. */
+   * main lane owns every subsequent columnar ingest AND channel derivation. */
   function workerEligible(): boolean {
     if (executionMode === 'main') return false;
     if (workerLane === null) {
@@ -1741,13 +1790,19 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
               severity: executionMode === 'worker' ? 'error' : 'info',
               count: 1,
               sampleIds: [],
-              message: `worker lane unavailable (${reason}) — columnar acceptance runs on the main lane`,
+              message: `worker lane unavailable (${reason}) — columnar acceptance and channel derivation run on the main lane`,
             },
           ];
         },
       });
     }
     return workerLane.ensureBooted();
+  }
+
+  /** True iff the lane is booted AND still alive (a dead lane marks itself
+   * unavailable; a channel derive then falls back to the main lane). */
+  function workerAlive(): boolean {
+    return workerLane !== null && workerLane.available() === true;
   }
 
   /** Async worker admission: derive off-thread, land through the
@@ -4497,14 +4552,21 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
   }
 
   /** per-channel dirty comparison: reference identity first, canonical
-   * structural equality for Scale descriptors (equal literals never
-   * reproject — a function `by` keys by reference via the WeakMap token). */
+   * structural equality for Scale descriptors AND FieldAccessor descriptors
+   * (equal inline literals never reproject — a function `by` keys by reference
+   * via the WeakMap token). */
   function sameChannelValue(next: unknown, prevValue: unknown): boolean {
     if (Object.is(next, prevValue)) return true;
     if (isScaleValue(next) && isScaleValue(prevValue)) {
       return (
         canonicalScaleKey(next as Scale<unknown, N>) ===
         canonicalScaleKey(prevValue as Scale<unknown, N>)
+      );
+    }
+    if (isFieldAccessor(next) && isFieldAccessor(prevValue)) {
+      return (
+        descriptorKey(next as FieldAccessor<unknown, unknown>) ===
+        descriptorKey(prevValue as FieldAccessor<unknown, unknown>)
       );
     }
     return false;
@@ -4857,6 +4919,84 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
     return full;
   }
 
+  // -------------------------------------------------------------------------
+  // Channel derivation: ONE evaluation seam shared by the main lane and the
+  // columnar worker lane.
+  //
+  // A channel value may be a constant, a caller function, a Scale descriptor,
+  // or a serializable FieldAccessor descriptor. The main lane evaluates each
+  // PHYSICAL row's source value via `channelValueAt` and funnels it through the
+  // shared projection kernel (deriveColorChannel/deriveSizeChannel), producing
+  // bytes IDENTICAL to the standalone projectColors/projectSizes. A
+  // descriptor-driven channel additionally dispatches a 'derive-columnar'
+  // request carrying the already-evaluated per-row VALUES, so the worker runs
+  // the SAME kernel off-thread; the reply, when it lands at the net epoch, is
+  // applied as a follow-up buffers-only commit (byte-identical refinement).
+  // -------------------------------------------------------------------------
+
+  type ChannelName = DeriveChannel;
+
+  /** Is this channel value eligible for the columnar worker lane? Only a
+   * serializable FieldAccessor descriptor qualifies — a function cannot cross
+   * a thread, and a Scale's metric/domain join stays on the main lane. */
+  function channelWorkerEligible(value: unknown): boolean {
+    return isFieldAccessor(value) && !isScaleValue(value);
+  }
+
+  /** Evaluate ONE channel's per-row source value at PHYSICAL row `item`,
+   * honoring every input form. This is the single evaluation seam the main
+   * lane and the wire payload are both built from. */
+  function channelValueAt(
+    value: unknown,
+    item: { id?: string; attrs?: unknown },
+    scaleAccessor: ((item: unknown) => unknown) | null,
+  ): unknown {
+    if (scaleAccessor !== null) return scaleAccessor(item);
+    if (isFieldAccessor(value)) {
+      return evaluateFieldAccessor(
+        value as FieldAccessor<unknown, unknown>,
+        typeof item.id === 'string' ? item.id : '',
+        item.attrs as Readonly<Record<string, unknown>> | undefined,
+      );
+    }
+    if (typeof value === 'function') {
+      try {
+        return (value as (item: unknown) => unknown)(item);
+      } catch {
+        return undefined;
+      }
+    }
+    return value; // constant
+  }
+
+  /** Per-channel fallback bytes, matching the kernels' own sanitization. */
+  function channelFallbackColor(channel: ChannelName): RGBA {
+    return channel === 'nodeColor' ? themeNodeDefaultRgba() : (DEFAULT_RGBA as RGBA);
+  }
+  function channelFallbackSize(channel: ChannelName): number {
+    return channel === 'nodeSize' ? PHYSICAL_DEFAULT_POINT_SIZE : PHYSICAL_DEFAULT_LINK_WIDTH;
+  }
+
+  /** Derive ONE dirty channel to a PHYSICAL-prefix buffer via the shared
+   * kernel. Returns null when the value is undefined (caller synthesizes). */
+  function derivePhysicalChannel(
+    channel: ChannelName,
+    value: unknown,
+    items: readonly { id?: string; attrs?: unknown }[],
+    scaleAccessor: ((item: unknown) => unknown) | null,
+  ): { buffer: Float32Array; diagnostics: GraphDiagnostic[] } | null {
+    if (value === undefined) return null;
+    const rows = {
+      length: items.length,
+      sampleId: (i: number) => items[i]?.id ?? String(i),
+      value: (i: number) => channelValueAt(value, items[i] as { id?: string; attrs?: unknown }, scaleAccessor),
+    };
+    if (channel === 'nodeColor' || channel === 'linkColor') {
+      return deriveColorChannel(rows, channel, channelFallbackColor(channel));
+    }
+    return deriveSizeChannel(rows, channel, channelFallbackSize(channel));
+  }
+
   function projectChannelBuffers(dirty: DirtyChannels): EngineCommit['buffers'] | undefined {
     const model = sceneModel();
     if (model === null) return undefined;
@@ -4868,13 +5008,15 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
     let any = false;
     if (dirty.nodeColor) {
       if (nodeColor !== undefined) {
-        const r = isScaleValue(nodeColor)
-          ? projectColors(
-              physNodes,
-              scaleColorAccessor(nodeColor as Scale<string, N>),
-              themeNodeDefaultRgba(),
-            )
-          : projectColors(physNodes, nodeColor);
+        const scaleAccessor = isScaleValue(nodeColor)
+          ? scaleColorAccessor(nodeColor as Scale<string, N>)
+          : null;
+        const r = derivePhysicalChannel(
+          'nodeColor',
+          nodeColor,
+          physNodes,
+          scaleAccessor as ((item: unknown) => unknown) | null,
+        )!;
         nodeColorDiags = r.diagnostics;
         noteChannelProjection('nodeColor', nodeColor, physNodes);
         const full =
@@ -4903,9 +5045,15 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
     if (dirty.nodeSize && (nodeSize !== undefined || rw !== null)) {
       let physical: Float32Array;
       if (nodeSize !== undefined) {
-        const r = isScaleValue(nodeSize)
-          ? projectSizes(physNodes, scaleSizeAccessor(nodeSize as Scale<number, N>))
-          : projectSizes(physNodes, nodeSize);
+        const scaleAccessor = isScaleValue(nodeSize)
+          ? scaleSizeAccessor(nodeSize as Scale<number, N>)
+          : null;
+        const r = derivePhysicalChannel(
+          'nodeSize',
+          nodeSize,
+          physNodes,
+          scaleAccessor as ((item: unknown) => unknown) | null,
+        )!;
         nodeSizeDiags = r.diagnostics;
         noteChannelProjection('nodeSize', nodeSize, physNodes);
         physical = r.buffer;
@@ -4927,7 +5075,7 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
     }
     if (dirty.linkColor) {
       if (linkColor !== undefined) {
-        const r = projectColors(physEdges, linkColor);
+        const r = derivePhysicalChannel('linkColor', linkColor, physEdges, null)!;
         linkColorDiags = r.diagnostics;
         noteChannelProjection('linkColor', linkColor, physEdges);
         const full =
@@ -4946,7 +5094,7 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
     if (dirty.linkWidth && (linkWidth !== undefined || rw !== null)) {
       let physical: Float32Array;
       if (linkWidth !== undefined) {
-        const r = projectSizes(physEdges, linkWidth);
+        const r = derivePhysicalChannel('linkWidth', linkWidth, physEdges, null)!;
         linkWidthDiags = r.diagnostics;
         noteChannelProjection('linkWidth', linkWidth, physEdges);
         physical = r.buffer;
@@ -4965,7 +5113,218 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
       lastLinkWidths = full;
       any = true;
     }
+    // Descriptor-driven channels additionally derive OFF-THREAD. The
+    // synchronous projection above already painted every channel this tick
+    // (correctness never waits on a thread); the worker reply, once it lands
+    // at the current net epoch, replaces just that channel's values as a
+    // follow-up buffers-only commit. Function/Scale channels never route here.
+    if (any) scheduleWorkerChannelDerives(dirty, model, rw);
     return any ? out : undefined;
+  }
+
+  /**
+   * Dispatch a 'derive-columnar' (channel cargo) request per eligible dirty
+   * channel. Descriptor values are turned into per-row VALUES here (the main
+   * lane owns the roster) — the worker only formats, over the SAME kernel.
+   * Requests use the throttled class keyed per channel: a newer request on the
+   * same channel supersedes (aborts) the older, latest-wins.
+   */
+  function scheduleWorkerChannelDerives(
+    dirty: DirtyChannels,
+    model: AcceptedGraph<N, E>,
+    rw: GroupRewrite<N, E> | null,
+  ): void {
+    if (executionMode === 'main') return;
+    const physNodes = rw !== null ? rw.physicalNodes : model.nodes;
+    const physEdges = rw !== null ? rw.physicalEdges : model.edges;
+    const candidates: Array<{ channel: ChannelName; value: unknown; items: readonly { id?: string; attrs?: unknown }[] }> = [];
+    if (dirty.nodeColor && channelWorkerEligible(nodeColor)) {
+      candidates.push({ channel: 'nodeColor', value: nodeColor, items: physNodes });
+    }
+    if (dirty.nodeSize && channelWorkerEligible(nodeSize)) {
+      candidates.push({ channel: 'nodeSize', value: nodeSize, items: physNodes });
+    }
+    if (dirty.linkColor && channelWorkerEligible(linkColor)) {
+      candidates.push({ channel: 'linkColor', value: linkColor, items: physEdges });
+    }
+    if (dirty.linkWidth && channelWorkerEligible(linkWidth)) {
+      candidates.push({ channel: 'linkWidth', value: linkWidth, items: physEdges });
+    }
+    if (candidates.length === 0) return;
+    // Descriptor-driven channels are their own trigger for a lane object data
+    // never touched. A failed boot marks the lane unavailable (ONE diag) and
+    // the synchronous buffers stand.
+    if (!workerEligible() || !workerAlive()) return;
+    const epoch = deriveEpoch;
+    for (const c of candidates) scheduleChannelRequest(c.channel, c.value, c.items, epoch);
+  }
+
+  /** Build + post ONE channel request, tagging it with the acceptance epoch. */
+  function scheduleChannelRequest(
+    channel: ChannelName,
+    value: unknown,
+    items: readonly { id?: string; attrs?: unknown }[],
+    epoch: number,
+  ): void {
+    const isSize = channel === 'nodeSize' || channel === 'linkWidth';
+    const values: Array<string | number | null> = new Array(items.length);
+    const sampleIds: string[] = new Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+      sampleIds[i] = items[i]?.id ?? String(i);
+      const v = channelValueAt(value, items[i] as { id?: string; attrs?: unknown }, null);
+      values[i] =
+        typeof v === 'number' || typeof v === 'string' ? v : v === null || v === undefined ? null : null;
+    }
+    const spec: DeriveChannelSpec = isSize
+      ? { channel, kind: 'size', values, sampleIds, fallbackSize: channelFallbackSize(channel) }
+      : { channel, kind: 'color', values, sampleIds, fallbackColor: channelFallbackColor(channel) };
+    const entity: 'nodes' | 'edges' =
+      channel === 'nodeColor' || channel === 'nodeSize' ? 'nodes' : 'edges';
+    const payload: DeriveChannelsRequest = { channels: [spec], entity };
+    channelInFlight[channel] = true;
+    void workerLane!
+      .request(epoch, entity, 'derive-columnar', payload, [], 'throttled', `channel:${channel}`)
+      .then((reply) => {
+        channelInFlight[channel] = false;
+        if (destroyed) return;
+        // EPOCH GATE at the boundary: stale drops silently (superseded work),
+        // future is a protocol violation (one-shot diagnostic), and only
+        // 'accept' proceeds to land.
+        const verdict = judgeEpoch(reply, deriveEpoch);
+        if (verdict === 'protocol-violation') {
+          reportProtocolViolation(reply.epoch, deriveEpoch);
+          return;
+        }
+        if (verdict === 'stale') return;
+        if (reply.op !== 'result') return; // error reply: keep the sync buffer
+        if (epoch < channelAppliedEpoch[channel]) return; // superseded by a newer landing
+        const result = (reply.payload as DeriveChannelsResult).channels[0];
+        if (result === undefined || result.channel !== channel) return;
+        applyWorkerChannel(channel, result.buffer, result.diagnostics, epoch);
+      })
+      .catch((err: unknown) => {
+        channelInFlight[channel] = false;
+        if (destroyed) return;
+        const message = err instanceof Error ? err.message : String(err);
+        // 'worker-unavailable': boot raced away after ensureBooted. 'worker-
+        // failed': the thread died mid-flight. Both mean the lane is gone — it
+        // already fired its ONE-SHOT onUnavailable callback (workerDiags) and
+        // the synchronous buffer this tick already painted the channel. The
+        // main lane owns every subsequent derive. Superseded/aborted drop
+        // silently (their work is unwanted by definition).
+        if (message !== 'worker-unavailable' && message !== 'worker-failed') return;
+        if (workerUnavailableReported) publish({ diagnostics: composeDiagnostics() });
+      });
+  }
+
+  /**
+   * Apply a worker-derived channel as a follow-up buffers-only commit (E8:
+   * the roster already carries this channel's mapping; this only replaces
+   * values). Runs through the acceptance queue (one publication), and re-checks
+   * the epoch INSIDE the queue — it may have moved while this job waited.
+   */
+  function applyWorkerChannel(
+    channel: ChannelName,
+    physical: Float32Array,
+    diagnostics: GraphDiagnostic[],
+    epoch: number,
+  ): void {
+    acceptanceQueue.admit(() => {
+      if (destroyed || epoch !== deriveEpoch) return;
+      const model = sceneModel();
+      if (model === null) return;
+      const rw = groupRewrite;
+      const nodesChannel = channel === 'nodeColor' || channel === 'nodeSize';
+      const colorChannel = channel === 'nodeColor' || channel === 'linkColor';
+      const expectedRows = nodesChannel
+        ? rw !== null
+          ? rw.physicalNodeCount
+          : model.nodes.length
+        : rw !== null
+          ? rw.physicalEdgeCount
+          : model.edges.length;
+      // A buffer whose length disagrees with the current PHYSICAL roster is from
+      // a different slice — drop it (the next derive re-issues).
+      if (physical.length !== expectedRows * (colorChannel ? 4 : 1)) return;
+      channelAppliedEpoch[channel] = epoch;
+      const eng = engineIfReady();
+      const buffers: NonNullable<EngineCommit['buffers']> = {};
+      if (channel === 'nodeColor') {
+        const full =
+          rw === null ? physical : applySuperNodeColors(expandToScene(physical, 4, model.nodes.length), rw);
+        basePointColors = full;
+        basePointColorsSynthesized = false;
+        nodeColorDiags = diagnostics;
+        buffers.pointColor = composeNodeAlphaBuffer(full);
+      } else if (channel === 'nodeSize') {
+        let full = physical;
+        if (rw !== null) {
+          full = expandToScene(physical, 1, model.nodes.length);
+          for (let j = 0; j < rw.superNodes.length; j++) {
+            full[rw.physicalNodeCount + j] = superNodeSizeFor(rw.superNodes[j]!.presentMemberIds.length);
+          }
+        }
+        nodeSizeDiags = diagnostics;
+        buffers.pointSize = full;
+      } else if (channel === 'linkColor') {
+        const full =
+          rw === null ? physical : applyMetaEdgeColors(expandToScene(physical, 4, model.edges.length), rw);
+        baseLinkColors = full;
+        baseLinkColorsSynthesized = false;
+        linkColorDiags = diagnostics;
+        buffers.linkColor = composeEdgeAlphaBuffer(full);
+      } else {
+        let full = physical;
+        if (rw !== null) {
+          full = expandToScene(physical, 1, model.edges.length);
+          for (let j = 0; j < rw.metaEdges.length; j++) {
+            full[rw.physicalEdgeCount + j] = metaEdgeWidthFor(rw.metaEdges[j]!.metaEdge.count);
+          }
+        }
+        linkWidthDiags = diagnostics;
+        lastLinkWidths = full;
+        buffers.linkWidth = full;
+      }
+      if (eng !== null) {
+        const revisions = { ...store.getState().revisions };
+        revisions.render += 1;
+        commitToEngine(eng, { revision: revisions.render, buffers });
+        revisions.appliedRender = eng.appliedRevision();
+        publish({ revisions, diagnostics: composeDiagnostics() });
+      } else {
+        publish({ diagnostics: composeDiagnostics() });
+      }
+    });
+  }
+
+  /** One-shot 'worker-protocol-violation': a reply named an epoch this
+   * instance has not yet issued. The reply is dropped; derivation stays on the
+   * main lane. */
+  function reportProtocolViolation(replyEpoch: number, currentEpoch: number): void {
+    if (workerProtocolViolationReported) return;
+    workerProtocolViolationReported = true;
+    workerDiags = [
+      ...workerDiags,
+      {
+        code: 'worker-protocol-violation',
+        severity: 'error',
+        count: 1,
+        sampleIds: [],
+        message: `worker reply named epoch ${replyEpoch} while the instance is at ${currentEpoch} — dropping (protocol violation)`,
+      },
+    ];
+    publish({ diagnostics: composeDiagnostics() });
+  }
+
+  /** Abort every in-flight channel derive (dataset swap / destroy). The lane
+   * rejects each pending promise promptly; the epoch gate has already moved so
+   * a late reply cannot land even if one beats the abort. */
+  function abortInFlightChannelDerives(): void {
+    channelInFlight.nodeColor = false;
+    channelInFlight.nodeSize = false;
+    channelInFlight.linkColor = false;
+    channelInFlight.linkWidth = false;
+    workerLane?.abortAll();
   }
 
   /** The FULL desired engine config for replays: theme tokens are
@@ -6409,6 +6768,9 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
     const prev = store.getState();
     const datasetChanged = p.datasetChanged === true;
     if (datasetChanged) {
+      // a dataset swap releases every in-flight worker derive (the new roster
+      // addresses different rows entirely).
+      abortInFlightChannelDerives();
       // new dataset — position caches, engine diagnostics, hard scope,
       // expansion bookkeeping, mask state, history, timeline playback,
       // domain freezes, metric columns, and atlas state do not carry over.
@@ -6453,6 +6815,10 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
     // Ingestion publications supersede worker-derived snapshots just like
     // synchronous host data: a late reply must not replace this newer model.
     pendingDeriveToken += 1;
+    // The channel acceptance epoch moves with every accepted-model publication
+    // (the roster just changed under any in-flight derive — its reply is now
+    // stale and must not land).
+    deriveEpoch += 1;
     // This publication invalidates expansion records
     // referencing nodes the merged snapshot no longer contains (replace
     // commits, overlay removals, rollbacks).
@@ -8451,6 +8817,9 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
         datasetKeyChanged = baseAccepted !== null && baseAccepted.datasetKey !== data.datasetKey;
         if (datasetKeyChanged) {
           clearExplorationPins();
+          // a dataset swap releases every in-flight worker derive (the new
+          // roster addresses different rows entirely).
+          abortInFlightChannelDerives();
           // new dataset — position caches, engine diagnostics, mask
           // state, history, timeline playback, domain freezes, metric
           // columns, and atlas state do not carry over.
@@ -8864,6 +9233,23 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
       if (!dirtyNodeSize && scaleReferencesMetric(nodeSize, metricsAdmitted)) {
         dirtyNodeSize = true;
       }
+    }
+    // EPOCH ADVANCE: any change to a channel derivation's INPUTS (roster,
+    // scope, stage-3 rewrite, or a channel's own value) moves the acceptance
+    // epoch, so every in-flight worker derive is judged stale and its reply
+    // dropped. A worker reply stamped with a FUTURE epoch is a protocol
+    // violation. (pendingDeriveToken above still gates the ACCEPTANCE cargo.)
+    if (
+      dataChanged ||
+      scopeChanged ||
+      groupsSceneDirty ||
+      parallelSceneDirty ||
+      dirtyNodeColor ||
+      dirtyNodeSize ||
+      dirtyLinkColor ||
+      dirtyLinkWidth
+    ) {
+      deriveEpoch += 1;
     }
     // a nodeImage identity change re-feeds the atlas ref lane (below).
     // `null` is the explicit CLEAR transition — the accessor
@@ -10176,6 +10562,13 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
     });
     workerLane?.terminate(); // in-flight derives reject and the thread terminates
     workerLane = null;
+    // No pending channel derive may land after destroy: the lane aborted
+    // above (promises reject), and the bookkeeping is cleared so a late
+    // microtask sees nothing to apply.
+    channelInFlight.nodeColor = false;
+    channelInFlight.nodeSize = false;
+    channelInFlight.linkColor = false;
+    channelInFlight.linkWidth = false;
     stopTimelineTimer(); // no leaked timers
     if (quiescenceTimer !== null) {
       clearTimeout(quiescenceTimer);
@@ -10290,7 +10683,7 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
   /** styling capture: Scales that are data by construction. */
   function serializableScaleOf<T extends string | number>(
     channel: 'nodeColor' | 'nodeSize',
-    value: Accessor<GraphNode<N>, T> | Scale<T, N> | undefined,
+    value: StyledAccessor<GraphNode<N>, T> | Scale<T, N> | undefined,
   ): SerializableScale<T> | undefined {
     if (value === undefined) return undefined;
     if (typeof value === 'function') {
@@ -11033,11 +11426,17 @@ export function createGraphInstance<N = Record<string, unknown>, E = Record<stri
       groupRewrite !== null ? groupRewrite.physicalNodes : (model?.nodes ?? []);
     let sizeOfSlot: (slot: number) => number = () => PHYSICAL_DEFAULT_POINT_SIZE;
     if (nodeSize !== undefined && model !== null) {
-      const r = isScaleValue(nodeSize)
-        ? projectSizes(physNodes, scaleSizeAccessor(nodeSize as Scale<number, N>))
-        : projectSizes(physNodes, nodeSize);
-      const buf = r.buffer;
-      sizeOfSlot = (slot) => buf[slot] ?? PHYSICAL_DEFAULT_POINT_SIZE;
+      const scaleAccessor = isScaleValue(nodeSize)
+        ? scaleSizeAccessor(nodeSize as Scale<number, N>)
+        : null;
+      const r = derivePhysicalChannel(
+        'nodeSize',
+        nodeSize,
+        physNodes,
+        scaleAccessor as ((item: unknown) => unknown) | null,
+      );
+      const buf = r?.buffer;
+      sizeOfSlot = (slot) => buf?.[slot] ?? PHYSICAL_DEFAULT_POINT_SIZE;
     }
 
     return renderSvg(

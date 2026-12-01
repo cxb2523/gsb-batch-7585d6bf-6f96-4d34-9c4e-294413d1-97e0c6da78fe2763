@@ -134,6 +134,20 @@ export function evaluateFieldAccessor(
   attrs: Readonly<Record<string, unknown>> | undefined,
 ): unknown {
   const raw = accessor.field === 'id' ? id : attrs?.[accessor.field];
+  return applyTransform(accessor, raw);
+}
+
+/**
+ * Apply ONLY the transform half of a descriptor to an already-resolved raw
+ * value. The worker lane reads a COLUMN (so the field lookup happens there)
+ * and then funnels the raw value through this — the SAME transform code the
+ * main lane applies, so a descriptor-driven channel is byte-identical on both
+ * sides. `field === 'id'` is honored by the caller (it resolves the id).
+ */
+export function applyTransform(
+  accessor: FieldAccessor<unknown, unknown>,
+  raw: unknown,
+): unknown {
   const t = accessor.transform;
   if (t === undefined || t.op === 'identity') return raw;
   switch (t.op) {

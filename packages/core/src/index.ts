@@ -30,6 +30,7 @@ export type {
   ScenePointRef,
   SceneLinkRef,
   Accessor,
+  StyledAccessor,
   LayoutKind,
   SimulationConfig,
   SimulationInput,
@@ -172,6 +173,12 @@ export type { ReconcileResult } from './reconciler';
 
 // projection (v0.1 subset)
 export { projectColors, projectSizes, parseColor } from './projection';
+export {
+  arrayChannelRows,
+  deriveColorChannel,
+  deriveSizeChannel,
+} from './projection';
+export type { ChannelRows, DerivedChannel, DeriveChannel } from './projection';
 
 // instance
 export { createGraphInstance } from './instance';
@@ -433,6 +440,12 @@ export type {
   WorkerEnvelope,
 } from './workerProtocol';
 export type { WorkerFactoryOption, WorkerTransport } from './worker/lane';
+export type {
+  DeriveChannelSpec,
+  DeriveChannelsRequest,
+  DeriveChannelsResult,
+  DerivedChannelResult,
+} from './worker/runtime';
 
 // --- serializable field descriptors ---
 export {

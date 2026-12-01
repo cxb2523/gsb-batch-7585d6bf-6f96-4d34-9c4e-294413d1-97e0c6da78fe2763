@@ -7,6 +7,7 @@
  */
 
 import type { GraphError } from './errors';
+import type { FieldAccessor } from './descriptors';
 
 export type NodeId = string;
 export type EdgeId = string;
@@ -81,10 +82,14 @@ export type DiagnosticCode =
    * buffer, out-of-range dictionary or endpoint index) — the WHOLE snapshot
    * is rejected before derivation; the previous accepted scene stays. */
   | 'invalid-columnar-snapshot'
-  /** The worker lane could not boot — columnar acceptance runs
-   * on the main lane instead (info under execution:'auto', error under
+  /** The worker lane could not boot — columnar acceptance and channel derivation
+   * run on the main lane instead (info under execution:'auto', error under
    * 'worker'). One-shot per instance. */
   | 'worker-unavailable'
+  /** A worker reply named an epoch this instance has not yet issued (a FUTURE
+   * epoch) — a protocol violation. The reply is dropped; derivation stays on
+   * the main lane. One-shot per instance. */
+  | 'worker-protocol-violation'
   /** A host config lane was rejected at the boundary — e.g. a
    * groups array whose containment is cyclic or multiply parented); the
    * previous config stays live. */
@@ -231,11 +236,23 @@ export type SceneLinkRef =
   | { kind: 'meta-edge'; metaEdge: MetaEdge };
 
 // ---------------------------------------------------------------------------
-// Styling accessors: constant or function of the typed node.
-// Descriptor (FieldAccessor) forms arrive in later slices.
+// Styling accessors: constant, function of the typed entity, or a serializable
+// field DESCRIPTOR. Descriptors are DATA (never code): a `nodeColor` /
+// `nodeSize` / `linkColor` / `linkWidth` driven by one is eligible for the
+// columnar worker lane, because a descriptor evaluates over plain attrs and
+// can cross a thread boundary (functions cannot). A function accessor always
+// derives on the main lane.
 // ---------------------------------------------------------------------------
 
 export type Accessor<T, V> = V | ((item: T) => V);
+
+/**
+ * Styling channel input: an {@link Accessor} OR a serializable
+ * {@link FieldAccessor} descriptor. Consumers tell them apart structurally
+ * (`isFieldAccessor`); a descriptor is evaluated with `evaluateFieldAccessor`
+ * over the entity's `(id, attrs)`.
+ */
+export type StyledAccessor<T, V> = Accessor<T, V> | FieldAccessor<unknown, V>;
 
 export type LayoutKind = 'force' | 'fixed';
 
@@ -397,10 +414,10 @@ export type GraphSnapshotInput<N = Record<string, unknown>, E = Record<string, u
 
 export interface GraphHostUpdate<N = Record<string, unknown>, E = Record<string, unknown>> {
   data?: GraphSnapshotInput<N, E>;
-  nodeColor?: Accessor<GraphNode<N>, string> | Scale<string, N>;
-  nodeSize?: Accessor<GraphNode<N>, number> | Scale<number, N>;
-  linkColor?: Accessor<AcceptedEdge<E>, string>;
-  linkWidth?: Accessor<AcceptedEdge<E>, number>;
+  nodeColor?: StyledAccessor<GraphNode<N>, string> | Scale<string, N>;
+  nodeSize?: StyledAccessor<GraphNode<N>, number> | Scale<number, N>;
+  linkColor?: StyledAccessor<AcceptedEdge<E>, string>;
+  linkWidth?: StyledAccessor<AcceptedEdge<E>, number>;
   /** async metric columns, joined once with revision-gated admission. */
   metrics?: readonly MetricColumn[];
   /**

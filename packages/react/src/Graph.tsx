@@ -22,10 +22,11 @@ import {
   canonicalJson,
   canonicalScaleKey,
   createGraphInstance,
+  descriptorKey,
+  isFieldAccessor,
   sameGroupSpecArrays,
 } from '@modernrelay/orbit-core';
 import type {
-  Accessor,
   AcceptedEdge,
   AccessibilityConfig,
   BeginIngestOptions,
@@ -68,6 +69,7 @@ import type {
   SearchUnavailableReason,
   SelectionState,
   ScaleLimits,
+  StyledAccessor,
   WorkerFactoryOption,
   DegradeEvent,
   GraphPerfSnapshot,
@@ -99,12 +101,14 @@ export interface GraphProps<N = Record<string, unknown>, E = Record<string, unkn
   /** Engine factory; captured at first render — one factory per instance. */
   engine: EngineFactory;
   data?: GraphSnapshotInput<N, E>;
-  /** Constant, accessor, or Scale descriptor. Scale-valued props compare
-   * by canonical structural value — equal inline literals never reproject. */
-  nodeColor?: Accessor<GraphNode<N>, string> | Scale<string, N>;
-  nodeSize?: Accessor<GraphNode<N>, number> | Scale<number, N>;
-  linkColor?: Accessor<AcceptedEdge<E>, string>;
-  linkWidth?: Accessor<AcceptedEdge<E>, number>;
+  /** Constant, accessor, Scale descriptor, or serializable FieldAccessor
+   * descriptor. Scale/descriptor forms compare by canonical structural value —
+   * equal inline literals never reproject — and a descriptor-driven channel is
+   * eligible for the columnar worker lane (execution: 'auto'/'worker'). */
+  nodeColor?: StyledAccessor<GraphNode<N>, string> | Scale<string, N>;
+  nodeSize?: StyledAccessor<GraphNode<N>, number> | Scale<number, N>;
+  linkColor?: StyledAccessor<AcceptedEdge<E>, string>;
+  linkWidth?: StyledAccessor<AcceptedEdge<E>, number>;
   layout?: LayoutKind;
   /** Full config or a named preset ('calm' | 'spread' | 'tight' |
    * 'lively'). Omitted = the 'calm' preset — the measured-good default. */
@@ -440,14 +444,17 @@ export interface GraphHandle<N = Record<string, unknown>, E = Record<string, unk
  * so the diff record is assignable under exactOptionalPropertyTypes. */
 interface CommittedProps<N, E> {
   data: GraphSnapshotInput<N, E> | undefined;
-  nodeColor: Accessor<GraphNode<N>, string> | Scale<string, N> | undefined;
-  /** Canonical structural key when the committed nodeColor is a Scale;
-   * undefined for accessor/constant forms (those diff by reference). */
+  nodeColor: StyledAccessor<GraphNode<N>, string> | Scale<string, N> | undefined;
+  /** Canonical structural key when the committed nodeColor is a Scale or a
+   * FieldAccessor descriptor; undefined for accessor/constant forms (those
+   * diff by reference). */
   nodeColorKey: string | undefined;
-  nodeSize: Accessor<GraphNode<N>, number> | Scale<number, N> | undefined;
+  nodeSize: StyledAccessor<GraphNode<N>, number> | Scale<number, N> | undefined;
   nodeSizeKey: string | undefined;
-  linkColor: Accessor<AcceptedEdge<E>, string> | undefined;
-  linkWidth: Accessor<AcceptedEdge<E>, number> | undefined;
+  linkColor: StyledAccessor<AcceptedEdge<E>, string> | undefined;
+  linkColorKey: string | undefined;
+  linkWidth: StyledAccessor<AcceptedEdge<E>, number> | undefined;
+  linkWidthKey: string | undefined;
   layout: LayoutKind | undefined;
   simulation: SimulationInput | undefined;
   /** JSON form of the last committed `theme` prop (small token set). */
@@ -492,8 +499,13 @@ interface CommittedProps<N, E> {
 function scaleKeyOf(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const kind = (value as { kind?: unknown }).kind;
-  if (kind !== 'sequential' && kind !== 'categorical' && kind !== 'diverging') return undefined;
-  return canonicalScaleKey(value as Scale<unknown>);
+  if (kind === 'sequential' || kind === 'categorical' || kind === 'diverging') {
+    return canonicalScaleKey(value as Scale<unknown>);
+  }
+  // A FieldAccessor descriptor is DATA too — key it by canonical structure
+  // so equal inline `field('score', …)` literals never re-forward.
+  if (isFieldAccessor(value)) return descriptorKey(value as never);
+  return undefined;
 }
 
 /** Diff one nodeColor/nodeSize channel: scale forms compare by canonical key,
@@ -779,11 +791,21 @@ function GraphInner<N, E>(
       update.nodeSize = props.nodeSize;
       dirty = true;
     }
-    if (props.linkColor !== undefined && (prev === null || prev.linkColor !== props.linkColor)) {
+    const linkColorKey = scaleKeyOf(props.linkColor);
+    if (
+      props.linkColor !== undefined &&
+      (prev === null ||
+        styleChannelChanged(prev.linkColor, prev.linkColorKey, props.linkColor, linkColorKey))
+    ) {
       update.linkColor = props.linkColor;
       dirty = true;
     }
-    if (props.linkWidth !== undefined && (prev === null || prev.linkWidth !== props.linkWidth)) {
+    const linkWidthKey = scaleKeyOf(props.linkWidth);
+    if (
+      props.linkWidth !== undefined &&
+      (prev === null ||
+        styleChannelChanged(prev.linkWidth, prev.linkWidthKey, props.linkWidth, linkWidthKey))
+    ) {
       update.linkWidth = props.linkWidth;
       dirty = true;
     }
@@ -964,7 +986,9 @@ function GraphInner<N, E>(
       nodeSize: props.nodeSize,
       nodeSizeKey,
       linkColor: props.linkColor,
+      linkColorKey,
       linkWidth: props.linkWidth,
+      linkWidthKey,
       layout: props.layout,
       simulation: props.simulation,
       themeJson,

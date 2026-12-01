@@ -12,8 +12,8 @@ import type { Accessor, GraphDiagnostic } from './types';
 
 export type RGBA = [number, number, number, number];
 
-const DEFAULT_COLOR_FALLBACK: RGBA = [0.66, 0.66, 0.66, 1];
-const DEFAULT_SIZE_FALLBACK = 4;
+export const DEFAULT_COLOR_FALLBACK: RGBA = [0.66, 0.66, 0.66, 1];
+export const DEFAULT_SIZE_FALLBACK = 4;
 const COLOR_CACHE_CAP = 4096;
 
 // ---------------------------------------------------------------------------
@@ -236,6 +236,168 @@ function leadingSampleIds<T>(items: readonly T[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < n; i++) out.push(sampleIdOf(items[i], i));
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Shared channel-derivation kernel (main lane + worker lane).
+//
+// A styling channel may be driven by a caller accessor (functions, main lane
+// only) OR by a COLUMN of the accepted model / row VALUES evaluated on the
+// worker. To keep the two lanes BYTE-IDENTICAL, both funnel their per-row
+// source values through these kernels: the same parse/coercion/fallback rules
+// projectColors/projectSizes apply, gathered into ONE batched diagnostic per
+// channel. The module is import-pure (no DOM, no instance state), so the
+// worker runtime imports the SAME code the instance does (one implementation,
+// never duplicated).
+// ---------------------------------------------------------------------------
+
+export type DeriveChannel = 'nodeColor' | 'nodeSize' | 'linkColor' | 'linkWidth';
+
+/** Source of per-row values for a channel derivation. Row `i` is the i-th
+ * physical item; `sampleId(i)` is that item's entity id (or its index as a
+ * string), used only for diagnostic samples. */
+export interface ChannelRows<T = unknown> {
+  length: number;
+  sampleId(i: number): string;
+  value(i: number): T;
+}
+
+/** Mutable per-channel projection tally — one accumulating pass, then the
+ * caller converts it to the single batched diagnostic. */
+export interface ChannelTally {
+  count: number;
+  total: number;
+  samples: string[];
+}
+
+export function createChannelTally(total: number): ChannelTally {
+  return { count: 0, total, samples: [] };
+}
+
+/** Record one invalid row for `sampleId` (capped, matching projectColors). */
+export function noteChannelFailure(tally: ChannelTally, sampleId: string): void {
+  tally.count += 1;
+  if (tally.samples.length < DIAGNOSTIC_SAMPLE_CAP) tally.samples.push(sampleId);
+}
+
+/** Sanitize a color fallback exactly as projectColors does (non-finite → the
+ * documented default). Exposed so both lanes seed identical bytes. */
+export function safeColorFallback(fallback: readonly number[]): RGBA {
+  return fallback.length === 4 && fallback.every(Number.isFinite)
+    ? ([fallback[0]!, fallback[1]!, fallback[2]!, fallback[3]!] as RGBA)
+    : DEFAULT_COLOR_FALLBACK;
+}
+
+/** Sanitize a size fallback exactly as projectSizes does. */
+export function safeSizeFallback(fallback: number): number {
+  return Number.isFinite(fallback) && fallback >= 0 ? fallback : DEFAULT_SIZE_FALLBACK;
+}
+
+/** Write one CSS color into `buffer` at row `i` (4 floats), honoring the same
+ * parse-or-fallback rule as projectColors. Returns false when the value was
+ * invalid (the caller records the row against its tally). */
+export function writeColorRow(
+  buffer: Float32Array,
+  i: number,
+  css: unknown,
+  fallback: RGBA,
+): boolean {
+  const parsed = parseColor(css as string);
+  const c = parsed ?? fallback;
+  const o = 4 * i;
+  buffer[o] = c[0];
+  buffer[o + 1] = c[1];
+  buffer[o + 2] = c[2];
+  buffer[o + 3] = c[3];
+  return parsed !== null;
+}
+
+/** Write one size into `buffer` at row `i`, honoring the finite/non-negative
+ * rule projectSizes applies. Returns false when the value was invalid. */
+export function writeSizeRow(
+  buffer: Float32Array,
+  i: number,
+  value: unknown,
+  fallback: number,
+): boolean {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    buffer[i] = value;
+    return true;
+  }
+  buffer[i] = fallback;
+  return false;
+}
+
+/** Convert a tally to its batched diagnostic (single entry, matching the
+ * projectColors/projectSizes message shape). */
+export function channelDiagnostic(
+  tally: ChannelTally,
+  channel: 'color' | 'size',
+): GraphDiagnostic | null {
+  if (tally.count === 0) return null;
+  return accessorDiagnostic(tally.count, tally.total, channel, tally.samples);
+}
+
+/** The channel label used in accessor-error messages for a styling channel.
+ * nodeColor/linkColor read 'color'; nodeSize/linkWidth read 'size'. */
+export function channelFallbackLabel(
+  channel: DeriveChannel,
+): 'color' | 'size' {
+  return channel === 'nodeSize' || channel === 'linkWidth' ? 'size' : 'color';
+}
+
+export interface DerivedChannel {
+  buffer: Float32Array;
+  /** At most ONE batched diagnostic (the accessor-error shape) or null. */
+  diagnostics: GraphDiagnostic[];
+}
+
+/** Derive a COLOR channel (4 floats/row) from per-row CSS strings. Mirrors
+ * projectColors byte for byte (including the constant-value fast path when
+ * every row carries the same value is NOT used here — the per-row path is
+ * canonical). */
+export function deriveColorChannel(
+  rows: ChannelRows,
+  channel: DeriveChannel,
+  fallback: readonly number[],
+): DerivedChannel {
+  const n = rows.length;
+  const buffer = new Float32Array(n * 4);
+  const fb = safeColorFallback(fallback);
+  const tally = createChannelTally(n);
+  for (let i = 0; i < n; i++) {
+    if (!writeColorRow(buffer, i, rows.value(i), fb)) noteChannelFailure(tally, rows.sampleId(i));
+  }
+  const diag = channelDiagnostic(tally, channelFallbackLabel(channel));
+  return { buffer, diagnostics: diag === null ? [] : [diag] };
+}
+
+/** Derive a SIZE channel (1 float/row) from per-row numbers. Mirrors
+ * projectSizes byte for byte. */
+export function deriveSizeChannel(
+  rows: ChannelRows,
+  channel: DeriveChannel,
+  fallback: number,
+): DerivedChannel {
+  const n = rows.length;
+  const buffer = new Float32Array(n);
+  const fb = safeSizeFallback(fallback);
+  const tally = createChannelTally(n);
+  for (let i = 0; i < n; i++) {
+    if (!writeSizeRow(buffer, i, rows.value(i), fb)) noteChannelFailure(tally, rows.sampleId(i));
+  }
+  const diag = channelDiagnostic(tally, channelFallbackLabel(channel));
+  return { buffer, diagnostics: diag === null ? [] : [diag] };
+}
+
+/** Adapter over already-evaluated per-row values (the main-thread fallback and
+ * the wire payload's decoded rows). */
+export function arrayChannelRows<T>(values: readonly T[], ids?: readonly string[]): ChannelRows<T> {
+  return {
+    length: values.length,
+    sampleId: (i) => ids?.[i] ?? String(i),
+    value: (i) => values[i] as T,
+  };
 }
 
 // ---------------------------------------------------------------------------
