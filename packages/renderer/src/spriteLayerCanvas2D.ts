@@ -1,4 +1,5 @@
 import type { LayerAtlas, SpriteLayer } from './spriteLayer'
+import { frameRect } from './spritePick'
 import type { TintCache } from './canvas2dTint'
 
 // Copies of the flag values in spriteLayerFlags.ts (a test keeps them equal). Importing them would
@@ -40,9 +41,8 @@ export class SpriteLayerCanvasRenderer {
   instances = 0
   private readonly kind = new Uint8Array(MAX_LAYER_ATLASES)
   private readonly src: (LayerSource | null)[] = new Array(MAX_LAYER_ATLASES).fill(null)
-  private readonly cols = new Int32Array(MAX_LAYER_ATLASES)
-  private readonly fw = new Float32Array(MAX_LAYER_ATLASES)
-  private readonly fh = new Float32Array(MAX_LAYER_ATLASES)
+  /** Reused frame-rect scratch; per-sprite results are consumed before the next sprite. */
+  private readonly fr = { x: 0, y: 0, w: 0, h: 0 }
 
   constructor(private readonly tints: TintCache) {}
 
@@ -73,19 +73,6 @@ export class SpriteLayerCanvasRenderer {
       const r = resolve(at)
       this.src[a] = r
       this.kind[a] = r ? 1 : 0
-      if (r) {
-        const fw = at.frameWidth ?? 0
-        const fh = at.frameHeight ?? 0
-        if (fw > 0 && fh > 0) {
-          this.fw[a] = fw
-          this.fh[a] = fh
-          this.cols[a] = at.frameColumns ?? Math.max(1, Math.floor(r.width / fw))
-        } else {
-          this.fw[a] = r.width
-          this.fh[a] = r.height
-          this.cols[a] = 1
-        }
-      }
     }
 
     const order = layer.sortByKey ? layer.drawOrder() : null
@@ -162,12 +149,14 @@ export class SpriteLayerCanvasRenderer {
         ctx.fillRect(dx, dy, w, h)
       } else {
         const src = this.src[a]!
-        const fw = this.fw[a]
-        const fh = this.fh[a]
-        const cols = this.cols[a]
-        const f = F[i]
-        const sx = (f % cols) * fw
-        const sy = Math.floor(f / cols) * fh
+        const fr = this.fr
+        // Same source rect as the WebGL UV math: explicit frame table rect, or a grid
+        // cell honouring frameSpacing/frameMargin (the whole texture when no cell size).
+        if (!frameRect(atlases[a], F[i], src.width, src.height, fr)) continue
+        const sx = fr.x
+        const sy = fr.y
+        const fw = fr.w
+        const fh = fr.h
         if (cr === 255 && cg === 255 && cb === 255) {
           ctx.drawImage(src.image, sx, sy, fw, fh, dx, dy, w, h)
         } else {

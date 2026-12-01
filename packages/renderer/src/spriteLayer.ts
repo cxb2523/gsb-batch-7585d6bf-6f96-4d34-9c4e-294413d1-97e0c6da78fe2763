@@ -17,8 +17,8 @@ export const NO_SPRITE = -1
 export interface PickOptions {
   /**
    * Only count texels whose alpha is above this (0-255) as hits. Reads the atlas
-   * pixels once (cached; call `invalidateHitMasks()` after repainting a dynamic canvas).
-   * Default: the layer's `pickAlpha` (0 = off).
+   * pixels once (cached; `markAtlasDirty()` drops the cache after repainting a
+   * dynamic canvas, or call `invalidateHitMasks()`). Default: the layer's `pickAlpha` (0 = off).
    */
   alpha?: number
 }
@@ -543,12 +543,14 @@ export class SpriteLayer {
 
   /**
    * Re-upload atlas `i`'s `image` on the next frame. Call it after repainting a canvas that is
-   * used as `image`; sources that never change need no call.
+   * used as `image`; sources that never change need no call. The cached alpha mask and opaque
+   * bounds used by picking are dropped too, so the next pick reads the repainted pixels.
    */
   markAtlasDirty(i = 0): void {
     const a = this.atlases[i]
     if (!a) return
     a.imageVersion = (a.imageVersion ?? 0) + 1
+    this._masks.delete(a)
     this._repack = true
     this.changed()
   }
@@ -755,7 +757,13 @@ export class SpriteLayer {
     }
   }
 
-  /** Forget cached atlas alpha masks and opaque bounds (call after repainting a dynamic canvas atlas). */
+  /**
+   * Forget cached atlas alpha masks and opaque bounds for every atlas. Repainting a canvas
+   * used as an `image` normally calls `markAtlasDirty(i)`, which invalidates that atlas alone;
+   * use this after repainting a source reached through `pixelSource` (e.g. a `src` image) or
+   * when the atlases themselves were replaced. Misses while a source is unloaded or unreadable
+   * are never cached, so it is enough to call this once the new pixels are in place.
+   */
   invalidateHitMasks(): void {
     this._masks.clear()
   }

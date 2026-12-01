@@ -303,6 +303,60 @@ describe('Canvas2DRenderSystem: SpriteLayer', () => {
     rs.update(world, 1 / 60)
     expect(draws(ops, 'fillRect')).toHaveLength(1)
   })
+
+  it('draws explicit frame-table frames from their own source rects', () => {
+    const img = fakeImage(64, 32)
+    const frames = [
+      { x: 0, y: 0, w: 16, h: 32 },
+      { x: 32, y: 8, w: 32, h: 8 },
+    ]
+    const { rs, world, ops, layer } = layerWorld({ image: img, frames })
+    layer.add(60, 40, 10, 12, 0)
+    layer.add(140, 60, 10, 10, 1)
+    layer.add(220, 80, 6, 6, 2) // out of range: not drawn
+    rs.update(world, 1 / 60)
+    const d = draws(ops, 'drawImage')
+    expect(d).toHaveLength(2)
+    // Same rects the WebGL path turns into UVs ([0,0,16,32] and [32,8,32,8] on a 64x32 atlas).
+    expect(d[0].args.slice(0, 5)).toEqual([img, 0, 0, 16, 32])
+    expect(d[1].args.slice(0, 5)).toEqual([img, 32, 8, 32, 8])
+  })
+
+  it('tints frame-table frames using the frame rect, not a grid-derived one', () => {
+    const img = fakeImage(64, 32)
+    const frames = [{ x: 32, y: 8, w: 32, h: 8 }]
+    const { rs, world, ops, layer, offscreen } = layerWorld({ image: img, frames })
+    layer.add(60, 40, 10, 12, 0)
+    layer.color[0] = 0xff0000ff // red tint -> goes through the TintCache
+    rs.update(world, 1 / 60)
+    const d = draws(ops, 'drawImage')
+    expect(d).toHaveLength(1)
+    expect(d[0].args[0]).toBe(offscreen[0])
+    // The tinted copy was cut from the frame-table source rect.
+    const tint = draws(offscreen[0].ops, 'drawImage')
+    expect(tint[0].args.slice(0, 5)).toEqual([img, 32, 8, 32, 8])
+  })
+
+  it('grid source rects honour frameSpacing and frameMargin like the WebGL UVs', () => {
+    const img = fakeImage(70, 40)
+    const { rs, world, ops, layer } = layerWorld({
+      image: img,
+      frameWidth: 16,
+      frameHeight: 16,
+      frameSpacing: 2,
+      frameMargin: 3,
+    })
+    layer.add(0, 0, 8, 8, 0)
+    layer.add(100, 0, 8, 8, 1)
+    layer.add(200, 0, 8, 8, 4) // second row, column 1
+    rs.update(world, 1 / 60)
+    const d = draws(ops, 'drawImage')
+    expect(d).toHaveLength(3)
+    // Mirrors the "grids honour spacing and margin" GL test's UV origins (3/70, 21/70, 21/40 ...).
+    expect(d[0].args.slice(1, 5)).toEqual([3, 3, 16, 16])
+    expect(d[1].args.slice(1, 5)).toEqual([21, 3, 16, 16])
+    expect(d[2].args.slice(1, 5)).toEqual([21, 21, 16, 16])
+  })
 })
 
 describe('Canvas2DRenderSystem: TileLayer', () => {
