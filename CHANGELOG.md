@@ -4,6 +4,15 @@ All notable changes to Compressor.js Next are documented in this file, which is 
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+* `abort()` is now terminal for the whole compression chain: once called—whether the instance is reading the file, waiting for the image to load, encoding through `canvas.toBlob()`, or reading/writing Exif—`success` is never called, and `error` is called exactly once (a repeated `abort()` reports nothing further)
+* Reading a file that had already finished no longer swallows cancellation: `abort()` reports the cancellation itself instead of relying on a `FileReader` event that a finished reader never emits
+* Calling `abort()` after the compressor has settled (success, failure, or a prior cancellation) is now a no-op, so it no longer raises a spurious error
+* Each instance’s `URL.createObjectURL()` result is now revoked exactly once across success, failure, and cancellation, with no double revocation from late asynchronous branches
+
 ## [3.0.1] - 2026-10-02
 
 ### Changed

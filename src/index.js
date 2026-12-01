@@ -55,9 +55,12 @@ export default class Compressor {
     };
     this.mimeTypeSet = options && options.mimeType && isImageType(options.mimeType);
     this.aborted = false;
+    this.settled = false;
     this.canvasFallback = false;
     this.result = null;
     this.url = null;
+    this.reader = null;
+    this.readerSubject = null;
     this.init();
   }
 
@@ -148,6 +151,7 @@ export default class Compressor {
     const { file, image } = this;
 
     image.onload = () => {
+      if (this.aborted) return;
       this.draw({
         ...data,
         naturalWidth: image.naturalWidth,
@@ -155,9 +159,11 @@ export default class Compressor {
       });
     };
     image.onabort = () => {
+      if (this.aborted) return;
       this.fail(new Error('Aborted to load the image.'));
     };
     image.onerror = () => {
+      if (this.aborted) return;
       this.fail(new Error('Failed to load the image.'));
     };
 
@@ -280,30 +286,33 @@ export default class Compressor {
     }
 
     const callback = (blob) => {
-      if (!this.aborted) {
-        const done = (result) => this.done({
+      if (this.aborted) return;
+
+      const done = (result) => {
+        // `done()` re-checks cancellation before settling
+        this.done({
           naturalWidth,
           naturalHeight,
           result,
         });
+      };
 
-        if (blob && isJPEGImage && options.retainExif && this.exif && this.exif.length > 0) {
-          this.readBlobAsArrayBuffer(blob, (arrayBuffer) => {
-            if (this.aborted) return;
-            const withExif = insertExif(arrayBuffer, this.exif);
-            done(uint8ArrayToBlob(withExif, options.mimeType));
-          });
-        } else if (blob && isJPEGImage && !options.retainExif) {
-          // Strip any EXIF that may be present in the canvas output
-          // (most browsers strip it automatically, but WebKit preserves the
-          // source EXIF—this ensures consistent, privacy-safe output)
-          this.readBlobAsArrayBuffer(blob, (arrayBuffer) => {
-            if (this.aborted) return;
-            done(uint8ArrayToBlob(stripExif(arrayBuffer), options.mimeType));
-          });
-        } else {
-          done(blob);
-        }
+      if (blob && isJPEGImage && options.retainExif && this.exif && this.exif.length > 0) {
+        this.readBlobAsArrayBuffer(blob, (arrayBuffer) => {
+          if (this.aborted) return;
+          const withExif = insertExif(arrayBuffer, this.exif);
+          done(uint8ArrayToBlob(withExif, options.mimeType));
+        });
+      } else if (blob && isJPEGImage && !options.retainExif) {
+        // Strip any EXIF that may be present in the canvas output
+        // (most browsers strip it automatically, but WebKit preserves the
+        // source EXIF—this ensures consistent, privacy-safe output)
+        this.readBlobAsArrayBuffer(blob, (arrayBuffer) => {
+          if (this.aborted) return;
+          done(uint8ArrayToBlob(stripExif(arrayBuffer), options.mimeType));
+        });
+      } else {
+        done(blob);
       }
     };
 
@@ -317,7 +326,9 @@ export default class Compressor {
   }) {
     const { file, options } = this;
 
-    this.revokeUrl();
+    if (this.aborted) {
+      return;
+    }
 
     let strictFallback = false;
 
@@ -413,6 +424,7 @@ export default class Compressor {
     const reader = new FileReader();
 
     this.reader = reader;
+    this.readerSubject = subject;
     reader.onload = ({ target }) => {
       if (this.aborted) return;
 
@@ -423,13 +435,20 @@ export default class Compressor {
       }
     };
     reader.onabort = () => {
+      // `abort()` reports the cancellation itself; only report reader-side
+      // aborts that did not originate from a deliberate cancellation.
+      if (this.aborted) return;
       this.fail(new Error(`Aborted to read the ${subject} with FileReader.`));
     };
     reader.onerror = onError || (() => {
+      if (this.aborted) return;
       this.fail(new Error(`Failed to read the ${subject} with FileReader.`));
     });
     reader.onloadend = () => {
-      this.reader = null;
+      if (this.reader === reader) {
+        this.reader = null;
+        this.readerSubject = null;
+      }
     };
     reader.readAsArrayBuffer(blob);
   }
@@ -453,6 +472,13 @@ export default class Compressor {
   }
 
   succeed(result) {
+    // Cancellation and prior settlement are terminal: later async branches
+    // (Exif write-back, strict fallback, canvas fallback) must not report
+    // success after the instance has already settled.
+    if (this.settled) return;
+
+    this.settled = true;
+    this.revokeUrl();
     this.result = result;
 
     if (this.options.success) {
@@ -463,6 +489,13 @@ export default class Compressor {
   fail(err) {
     const { options } = this;
 
+    // Report the first outcome only; a repeated `abort()` or a late
+    // asynchronous failure after success/cancellation is a no-op.
+    if (this.settled) {
+      return;
+    }
+
+    this.settled = true;
     this.revokeUrl();
 
     if (options.error) {
@@ -480,20 +513,44 @@ export default class Compressor {
   }
 
   abort() {
-    if (!this.aborted) {
-      this.aborted = true;
-
-      if (this.reader) {
-        this.reader.abort();
-      } else if (!this.image.complete) {
-        this.image.onload = null;
-        this.image.onerror = null;
-        this.image.onabort = null;
-        this.fail(new Error('Aborted to load the image.'));
-      } else {
-        this.fail(new Error('The compression process has been aborted.'));
-      }
+    if (this.aborted || this.settled) {
+      return;
     }
+
+    this.aborted = true;
+
+    const reader = this.reader;
+    const subject = this.readerSubject;
+    let message;
+
+    if (reader) {
+      message = `Aborted to read the ${subject} with FileReader.`;
+
+      // Detach the reader handlers so its late `abort` event cannot settle
+      // the instance a second time; the cancellation is reported below.
+      reader.onload = null;
+      reader.onabort = null;
+      reader.onerror = null;
+      reader.onloadend = null;
+
+      try {
+        reader.abort();
+      } catch {
+        // Ignore: the reader may already have finished
+      }
+
+      this.reader = null;
+      this.readerSubject = null;
+    } else if (this.image && !this.image.complete) {
+      message = 'Aborted to load the image.';
+      this.image.onload = null;
+      this.image.onerror = null;
+      this.image.onabort = null;
+    } else {
+      message = 'The compression process has been aborted.';
+    }
+
+    this.fail(new Error(message));
   }
 
   /**
