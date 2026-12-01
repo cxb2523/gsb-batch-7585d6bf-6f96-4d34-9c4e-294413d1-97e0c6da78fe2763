@@ -1,11 +1,11 @@
 import { Geometry, Texture, TextureSource } from 'pixi.js';
 import { describe, expect, it, vi } from 'vitest';
 import { i32 } from '../../src/geometry/read';
-import { InstancePool, NO_ENTRY } from '../../src/render/instance-pool';
+import { InstancePool, NO_ENTRY, POOL_STRIDE } from '../../src/render/instance-pool';
 import { loadFamily, populate } from './batch-check';
 import { createStage } from './batch-stage';
 import { instanceOf, loadInstanced } from './instance-check';
-import { play, type Rig, step } from './rig';
+import { play, type Rig, redraw, step } from './rig';
 import { watchUpdates } from './skin-check';
 
 /*
@@ -67,6 +67,72 @@ describe('a pool of instanced views', () => {
         // bone 1 starts in texel 1, bone 2 ends in texel 4. The second slot starts at texel 12
         expect(calls).toEqual(['pose 1 14', 'palette 15 17']);
         expect(pool.flush()).toBe(0);
+    });
+
+    it('uploads the whole of the new textures when the pool grows, so that a slot written before draws at once', () => {
+        const pool = new InstancePool(shape);
+        const slots = [0, 1, 2, 3].map(() => {
+            const slot = pool.alloc();
+
+            if (slot === undefined) throw new Error('a slot');
+
+            return slot;
+        });
+        const fourth = slots[3] as (typeof slots)[number];
+        const calls: string[] = [];
+
+        // a view that drew a pose into its slot, and the frame did not upload it yet
+        fourth.bones.fill(7);
+        fourth.colors.fill(9);
+        pool.flush();
+
+        // the fifth view grows the pool. The new textures hold what the arrays hold, and the GPU
+        // has seen none of it, so the first flush covers every texel of both
+        expect(pool.alloc()?.index).toBe(4);
+
+        pool.pose.update = (start = 0, end = 0) => calls.push(`pose ${start} ${end}`);
+        pool.palette.update = (start = 0, end = 0) => calls.push(`palette ${start} ${end}`);
+        expect(pool.flush()).toBe(2);
+        expect(calls).toEqual([
+            `pose 0 ${pool.pose.width * pool.pose.height}`,
+            `palette 0 ${pool.palette.width * pool.palette.height}`,
+        ]);
+        // a frame that writes nothing uploads nothing: the pool still uploads once a frame
+        expect(pool.flush()).toBe(0);
+        // the slots see the bytes the frame before wrote
+        expect(Array.from(fourth.bones.subarray(0, 30))).toEqual(Array(30).fill(7));
+        expect(Array.from(fourth.colors)).toEqual(Array(36).fill(9));
+        for (const slot of slots) slot.release();
+    });
+
+    it('writes no entry into every slot of a released slot, and notes the palette for the next upload', () => {
+        const pool = new InstancePool(shape);
+        const slot = pool.alloc();
+        const calls: string[] = [];
+
+        if (slot === undefined) throw new Error('a slot');
+        // the view shows entries in every slot of the skeleton
+        slot.colors.fill(23);
+        pool.flush();
+        pool.palette.update = (start = 0, end = 0) => calls.push(`palette ${start} ${end}`);
+        slot.release();
+
+        expect(calls).toEqual([]);
+        for (let owner = 0; owner < shape.slots; owner++) {
+            const at = owner * 12;
+
+            expect((slot.colors[at + 8] ?? 0) | ((slot.colors[at + 9] ?? 0) << 8)).toBe(NO_ENTRY);
+            // the page of the view before goes too: a view that takes the slot shows none
+            expect(slot.colors[at + 10]).toBe(0);
+        }
+        // one stretch for the whole slot, from its first texel to the one behind its last
+        expect(pool.flush()).toBe(1);
+        expect(calls).toEqual([`palette ${slot.paletteBase} ${slot.paletteBase + pool.paletteStride}`]);
+        // a view that takes the slot finds it showing none, and shows its own entries from there
+        const next = pool.alloc();
+
+        expect(next?.index).toBe(slot.index);
+        expect((next?.colors[8] ?? 0) | ((next?.colors[9] ?? 0) << 8)).toBe(NO_ENTRY);
     });
 
     it('has a limit, past which the layout starts another pool', async () => {
@@ -281,6 +347,126 @@ describe('the life of an instanced view', () => {
             warn.mockRestore();
         }
         expect(warnings.filter((text) => String(text).includes('destroyed while still bound'))).toEqual([]);
+    });
+
+    it('uploads the whole of the textures it grew to on the first draw after the grow, and only the written stretch after', async () => {
+        const stage = createStage();
+        const family = await loadFamily('4.3/raptor-pro.skel');
+        // four views fill the pool of the layout: the fifth makes it grow
+        const rigs = await populate(stage, family, 4, { renderMode: 'mesh', skinning: 'gpu', instancing: 'auto' });
+
+        for (const rig of rigs) {
+            play(rig, 'walk');
+            step(rig, 0);
+        }
+        stage.render();
+        const layout = layoutOf(rigs[0] as Rig);
+        const pool = layout.pools[0];
+        const old = pool?.pose;
+
+        if (pool === undefined) throw new Error('a pool');
+        expect(pool.room).toBe(4);
+        const fifth = await populate(stage, family, 1, { renderMode: 'mesh', skinning: 'gpu', instancing: 'auto' });
+        const grown = fifth[0] as Rig | undefined;
+
+        if (grown === undefined) throw new Error('a fifth rig');
+        // the fifth view writes nothing into its slot: the whole of the arrays waits for the GPU
+        step(grown, 0);
+        const pose = watchUpdates(pool.pose);
+        const palette = watchUpdates(pool.palette);
+
+        stage.render();
+        // the new textures upload whole, from texel 0 to the one behind the last of the room
+        expect(pose).toHaveLength(1);
+        expect(pose[0]).toEqual([0, pool.pose.width * pool.pose.height]);
+        expect(palette).toHaveLength(1);
+        expect(palette[0]).toEqual([0, pool.palette.width * pool.palette.height]);
+        expect(pool.room).toBe(8);
+        expect(old?.destroyed).toBe(false);
+        // the draw after it uploads one stretch each, as before: the pose starts at the slot of
+        // the fifth view, not at texel 0, and the palette has nothing to upload
+        for (const rig of fifth) redraw(rig);
+        pose.length = 0;
+        palette.length = 0;
+        stage.render();
+        expect(pose).toHaveLength(1);
+        expect(pose[0]?.[0]).toBeGreaterThan(0);
+        expect(pose[0]?.[0]).toBeGreaterThanOrEqual(4 * pool.poseStride);
+        expect(pose[0]?.[1]).toBeLessThanOrEqual(pool.pose.width * pool.pose.height);
+        expect(palette).toHaveLength(0);
+        await Promise.resolve();
+        expect(old?.destroyed).toBe(true);
+    });
+
+    it('gives the slot of a destroyed view back showing no entry, so the next view draws no page of it', async () => {
+        const stage = createStage();
+        const family = await loadFamily('4.3/raptor-pro.skel');
+        const rigs = await populate(stage, family, 2, { renderMode: 'mesh', skinning: 'gpu', instancing: 'auto' });
+
+        stage.render();
+        const [first, second] = rigs;
+
+        if (first === undefined || second === undefined) throw new Error('two rigs');
+        for (const rig of rigs) {
+            play(rig, 'walk');
+            step(rig, 0);
+        }
+        stage.render();
+        const layout = layoutOf(first);
+        const pool = layout.pools[0];
+        const slot = instanceOf(second).slot;
+
+        if (slot === undefined) throw new Error('a slot');
+        if (pool === undefined) throw new Error('a pool');
+        const owners = first.model.slots.count;
+        // the entries the second view showed, before it goes
+        const shows = Array.from({ length: owners }, (_, owner) => {
+            const at = owner * POOL_STRIDE;
+
+            return (slot.colors[at + 8] ?? 0) | ((slot.colors[at + 9] ?? 0) << 8);
+        });
+        const shown = shows.filter((entry) => entry !== NO_ENTRY);
+        let paletteUploads = 0;
+
+        expect(shown.length).toBeGreaterThan(0);
+        second.view.destroy();
+        // the texels of its palette wait for the upload of the next frame
+        const calls: number[][] = [];
+        const update = pool.palette.update.bind(pool.palette);
+
+        pool.palette.update = (...args: number[]): void => {
+            calls.push(args);
+            update(...args);
+            paletteUploads++;
+        };
+        // every slot of the released slot shows none, and its page too
+        for (let owner = 0; owner < owners; owner++) {
+            const at = owner * POOL_STRIDE;
+
+            expect((slot.colors[at + 8] ?? 0) | ((slot.colors[at + 9] ?? 0) << 8)).toBe(NO_ENTRY);
+            expect(slot.colors[at + 10]).toBe(0);
+        }
+        stage.render();
+        expect(paletteUploads).toBe(1);
+        expect(calls[0]).toEqual([slot.paletteBase, slot.paletteBase + pool.paletteStride]);
+        // a view that takes the slot shows no entry of the old one until it shows its own. The
+        // layout hands the slot out as `InstancePaint.enter` takes it, before the view writes
+        const taken = layout.take();
+
+        expect(taken.index).toBe(slot.index);
+        for (let owner = 0; owner < owners; owner++) {
+            const at = owner * POOL_STRIDE;
+
+            expect((taken.colors[at + 8] ?? 0) | ((taken.colors[at + 9] ?? 0) << 8)).toBe(NO_ENTRY);
+            // the page of the view before does not come back with the slot
+            expect(taken.colors[at + 10]).toBe(0);
+        }
+        // it shows its own entries from there
+        const next = await family.create({ renderMode: 'mesh', skinning: 'gpu', instancing: 'auto' });
+
+        step(next, 0);
+        stage.render();
+        layout.give(taken);
     });
 
     it('writes none for every slot before the entries a view shows', async () => {

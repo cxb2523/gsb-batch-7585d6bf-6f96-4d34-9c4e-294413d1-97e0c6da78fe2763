@@ -123,12 +123,17 @@ export class InstancePool {
         return slot;
     }
 
-    /** Gives a slot back. Its texels keep what they hold until the next view takes it. */
+    /**
+     * Gives a slot back. The colors it holds stay for the next view, but the entry of every slot
+     * of the skeleton goes: a view that takes the slot shows nothing until it shows its own
+     * entries, never the page of the view before.
+     */
     release(slot: PoolSlot): void {
         if (this.slots[slot.index] !== slot) return;
         this.slots[slot.index] = undefined;
         this.free.push(slot.index);
         this.used--;
+        this.clearEntries(slot);
     }
 
     /** Notes texels of the pose texture that were written, from `low` up to `high`, which is left out. */
@@ -176,6 +181,24 @@ export class InstancePool {
         this.free.length = 0;
     }
 
+    /**
+     * Writes "no entry" into the entry texel of every slot of the skeleton in a released slot,
+     * and forgets the page it showed, then notes the texels for the next upload. The colors stay:
+     * a view that takes the slot writes its own colors before it draws.
+     */
+    private clearEntries(slot: PoolSlot): void {
+        const { colors } = slot;
+
+        for (let owner = 0; owner < this.shape.slots; owner++) {
+            const at = owner * POOL_STRIDE + 8;
+
+            colors[at] = NO_ENTRY & 255;
+            colors[at + 1] = NO_ENTRY >> 8;
+            colors[at + 2] = 0;
+        }
+        this.markPalette(slot.paletteBase, slot.paletteBase + this.paletteStride);
+    }
+
     /** Takes room for more slots: new arrays with the old data, and new textures on them. */
     private grow(room: number): void {
         const [pose, palette] = this.textures(room);
@@ -184,9 +207,11 @@ export class InstancePool {
         this.pose = pose;
         this.palette = palette;
         for (const slot of this.slots) slot?.map();
-        // the new textures upload whole when they are first drawn
-        this.poseLow = this.paletteLow = Number.POSITIVE_INFINITY;
-        this.poseHigh = this.paletteHigh = 0;
+        // the new textures hold what the arrays hold, but the GPU has seen none of it yet. Their
+        // first flush covers every texel, as the driver uploads a texture that it never held
+        this.poseLow = this.paletteLow = 0;
+        this.poseHigh = this.pose.width * this.pose.height;
+        this.paletteHigh = this.palette.width * this.palette.height;
     }
 
     /** Arrays and textures with room for a number of slots, holding what the old arrays hold. */
