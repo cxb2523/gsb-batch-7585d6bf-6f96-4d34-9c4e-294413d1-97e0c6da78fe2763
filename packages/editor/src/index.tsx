@@ -1,6 +1,7 @@
 export * from "./Editor";
 export * from "./TimelineContainer";
 export * from "./TimelineControlBar";
+export * from "./TimelineDragSession";
 export * from "./TimelineEditor";
 export * from "./TimelineElements";
 export * from "./TimelineEntryLabel";

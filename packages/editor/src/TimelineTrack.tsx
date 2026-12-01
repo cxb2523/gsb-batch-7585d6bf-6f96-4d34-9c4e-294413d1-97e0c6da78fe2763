@@ -1,12 +1,14 @@
 import type { CSSProperties, ReactNode, RefObject} from "react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Media from '@react-av/core';
+import type { VTTCue } from "@react-av/vtt-core";
 import { useResizeObserver } from "use-resize-observer";
 import { TimelineEntryLabel } from "./TimelineEntryLabel";
 import { TimelineOverflowContainer } from "./TimelineOverflowContainer";
 import { DraftElement, DragElement, PlayheadLine, TimelineElement } from "./TimelineElements";
 import { useEditorContext } from "./Editor";
 import { useTimelineEditorContext } from "./TimelineEditor";
+import { useTimelineDragSessionContext } from "./TimelineDragSession";
 
 export interface TimelineEntryData {
     start: number,
@@ -16,7 +18,7 @@ export interface TimelineEntryData {
     _draft?: "draft" | "selection"
 }
 
-export interface DraftTimelineEntryData { 
+export interface DraftTimelineEntryData {
     start: number,
     end: number,
 }
@@ -26,7 +28,7 @@ export interface TimelineTrackProps {
 
     draft?: DraftTimelineEntryData,
     snap?: boolean,
-    
+
     selectedRef?: RefObject<HTMLDivElement | null>,
 
     onDraftCreate?: (draft: DraftTimelineEntryData) => void,
@@ -39,9 +41,11 @@ export interface TimelineTrackProps {
     onEntryMove?: (delta: number) => void,
     onEntryDelete?: () => void,
     onEntryResize?: (start: number, end: number) => void,
+    /** Called once after a move/resize drag has been committed. */
+    onEntryInteractionCommit?: () => void,
 }
 
-export function TimelineTrack({ 
+export function TimelineTrack({
     labelComponent,
     draft,
     snap,
@@ -53,10 +57,12 @@ export function TimelineTrack({
     onEntryEdit,
     onEntryDelete,
     onEntryResize,
+    onEntryInteractionCommit,
     selectedRef: externalSelectedRef
 }: TimelineTrackProps) {
     const { styling } = useEditorContext();
     const { timelineInterval: interval } = useTimelineEditorContext();
+    const dragSession = useTimelineDragSessionContext();
 
     const [currentTime, setCurrentTime] = Media.useMediaCurrentTimeFine();
     const duration = Media.useMediaDuration();
@@ -69,6 +75,19 @@ export function TimelineTrack({
     const interacting = dragging || moving || resizing !== undefined;
     const internalSelectedRef = useRef<HTMLDivElement>(null);
     const [interactionCursor, setInteractionCursor] = useState("default");
+    // tracks whether the pointer is currently inside the track container
+    const pointerInsideRef = useRef(false);
+    // frozen at pointer-down so every move maps pointer delta to time delta
+    // against one stable origin, even if media currentTime shifts mid-drag
+    const interactionBaseRef = useRef<{ currentTime: number; anchorTime: number }>({
+        currentTime: 0,
+        anchorTime: 0,
+    });
+    // set synchronously when an interaction is cancelled (Esc, outside
+    // release, mid-drag selection switch) so a following mouseup handler,
+    // which may run before React re-renders the new moving/resizing state,
+    // cannot accidentally commit the cancelled drag
+    const cancelledRef = useRef(false);
 
     const selectedRef = externalSelectedRef ?? internalSelectedRef;
 
@@ -84,27 +103,31 @@ export function TimelineTrack({
         return entries.find(entry => entry.symbol === selectedSymbol);
     }, [selectedSymbol, entries])
 
-    const anchorTime = useMemo(() => {
-        if (!duration || !interacting) return 0;
+    // time conversion using the frozen interaction origin so pointer deltas
+    // map to stable time deltas for the whole drag
+    function clientXToInteractionTime(x: number) {
+        if (!duration) return 0;
         const rect = containerRef.current?.getBoundingClientRect();
         if (!rect) return 0;
-        const currentTimestampOffset = (rect.width / 2);
-        const relativeAnchorX = anchor - rect.left;
-        const delta = relativeAnchorX - currentTimestampOffset;
+        const relativeAnchorX = x - rect.left;
+        const delta = relativeAnchorX - rect.width / 2;
         const timeDelta = delta / (8 * 16) * interval;
-        return Math.min(duration, Math.max(0, currentTime + timeDelta));
-    }, [duration, anchor, interval, currentTime, interacting]);
+        return Math.min(
+            duration,
+            Math.max(0, interactionBaseRef.current.currentTime + timeDelta)
+        );
+    }
+
+    const anchorTime = useMemo(() => {
+        if (!interacting) return 0;
+        return interactionBaseRef.current.anchorTime;
+    }, [interacting, anchor]);
 
     const currentAnchorTime = useMemo(() => {
-        if (!duration || !interacting) return 0;
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (!rect) return 0;
-        const currentTimestampOffset = (rect.width / 2);
-        const relativeAnchorX = currentAnchor - rect.left;
-        const delta = relativeAnchorX - currentTimestampOffset;
-        const timeDelta = delta / (8 * 16) * interval;
-        return Math.min(duration, Math.max(0, currentTime + timeDelta));
-    }, [duration, currentAnchor, interval, currentTime, interacting]);
+        if (!interacting) return 0;
+        return clientXToInteractionTime(currentAnchor);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [duration, currentAnchor, interval, interacting]);
 
     const [snapDeltaStart, snapDeltaEnd] = useMemo(() => {
         if (!snap) return [0, 0];
@@ -127,7 +150,7 @@ export function TimelineTrack({
             start = resizing === "start" ? currentAnchorTime : selected.start;
             end = resizing === "end" ? currentAnchorTime : selected.end;
         }
-        
+
         // find entry within snapping threshold
         const snappingStartStart = entries.find(entry => Math.abs(entry.start - start) < snappingThreshold);
         const snappingStartEnd = entries.find(entry => Math.abs(entry.end - start) < snappingThreshold);
@@ -141,12 +164,88 @@ export function TimelineTrack({
     }, [snap, entries, interval, dragging, moving, selectedEntry, resizing, anchorTime, currentAnchorTime]);
 
     function focusSelected() {
+        // never steal focus while the user is editing a form control (e.g. the
+        // properties-panel textarea); doing so would blur it and flush an
+        // in-progress text draft mid-drag
+        const active = document.activeElement;
+        if (active && (
+            active instanceof HTMLInputElement ||
+            active instanceof HTMLTextAreaElement ||
+            (active as HTMLElement).isContentEditable
+        )) {
+            return;
+        }
         selectedRef.current?.focus();
     }
 
     useEffect(() => {
         selectedRef.current?.focus();
     }, [selectedRef, selectedSymbol]);
+
+    // an external cancellation (selection switch during a drag) must also
+    // block the trailing mouseup from committing
+    useEffect(() => {
+        return dragSession.onCancel(() => {
+            cancelledRef.current = true;
+            pointerInsideRef.current = false;
+        });
+    }, [dragSession]);
+
+    // Live preview timing of the cue being moved/resized, derived purely from
+    // the pointer anchors. This is the single in-flight value shared by every
+    // view: the track layout below mirrors it into the drag session, which the
+    // properties panel and other tracks read.
+    const preview = useMemo<{ start: number; end: number } | null>(() => {
+        if (!selectedEntry || (!moving && !resizing) || !duration) return null;
+        const sizeThreshold = interval / 20;
+        if (moving) {
+            const snapDelta = (snapDeltaStart || snapDeltaEnd)
+                ? Math.min(snapDeltaStart || Infinity, snapDeltaEnd || Infinity)
+                : 0;
+            const delta = (currentAnchorTime + snapDelta) - anchorTime;
+            let start = selectedEntry.start + delta;
+            let end = selectedEntry.end + delta;
+            if (start < 0) {
+                end -= start;
+                start = 0;
+            }
+            if (end > duration) {
+                start -= end - duration;
+                end = duration;
+            }
+            return { start: Math.max(0, start), end };
+        }
+        if (resizing === "start") {
+            return {
+                start: Math.min(currentAnchorTime + snapDeltaStart, selectedEntry.end - sizeThreshold),
+                end: selectedEntry.end
+            };
+        }
+        if (resizing === "end") {
+            return {
+                start: selectedEntry.start,
+                end: Math.max(currentAnchorTime + snapDeltaEnd, selectedEntry.start + sizeThreshold)
+            };
+        }
+        return null;
+    }, [moving, resizing, selectedEntry, duration, interval, snapDeltaStart, snapDeltaEnd, currentAnchorTime, anchorTime]);
+
+    // Mirror the derived preview into the shared session so every view (this
+    // strip, other tracks, the properties panel) renders identical in-flight
+    // data. Runs after render, before paint.
+    const mirroredPreviewRef = useRef<{ start: number; end: number } | null>(null);
+    useEffect(() => {
+        const session = dragSession.session;
+        if (preview && session && selectedEntry && session.cue === selectedEntry.symbol) {
+            if (mirroredPreviewRef.current?.start !== preview.start
+                || mirroredPreviewRef.current?.end !== preview.end) {
+                mirroredPreviewRef.current = preview;
+                dragSession.update(preview.start, preview.end);
+            }
+        } else if (!preview) {
+            mirroredPreviewRef.current = null;
+        }
+    }, [preview, dragSession, selectedEntry]);
 
     const [depthMap, maxDepth, sentries] = useMemo<[number[], number, typeof entries]>(() => {
         const overlaps = new Map<number, number[]>();
@@ -161,48 +260,29 @@ export function TimelineTrack({
             end: draft.end,
             _draft: "draft"
         });
-        if (moving) {
-            const snapDelta = (snapDeltaStart || snapDeltaEnd) ? Math.min(snapDeltaStart || Infinity, snapDeltaEnd || Infinity) : 0;
-            const delta = ((currentAnchorTime + snapDelta) - anchorTime);
+        if ((moving || resizing) && preview) {
             const entry = allEntries.findIndex(e => e.symbol === selectedEntry?.symbol);
             if (entry !== -1) {
-                // get the entry
-                const e = {...allEntries[entry]!};
-                // now remove the entry
-                allEntries.splice(entry, 1);
-                e.start += delta;
-                e.end += delta;
-                allEntries.push(e);
+                // replace the dragged entry with its live preview so that
+                // overlap/avoidance is recomputed against the new timing
+                const e = { ...allEntries[entry]! };
+                e.start = preview.start;
+                e.end = preview.end;
+                allEntries.splice(entry, 1, e);
             }
         }
         const sizeThreshold = interval / 20;
-        if (resizing) {
-            const entry = allEntries.findIndex(e => e.symbol === selectedEntry?.symbol);
-            if (entry !== -1) {
-                // get the entry
-                const e = {...allEntries[entry]!};
-                // now remove the entry
-                allEntries.splice(entry, 1);
-                if (resizing === "start") {
-                    e.start = Math.min(currentAnchorTime + snapDeltaStart, e.end - sizeThreshold);
-                }
-                if (resizing === "end") {
-                    e.end = Math.max(currentAnchorTime + snapDeltaEnd, e.start + sizeThreshold);
-                }
-                allEntries.push(e);
-            }
-        }
-        const sentries = allEntries.sort((a, b) => a.start - b.start).filter(entry => Math.abs(entry.start - entry.end) >= sizeThreshold);
-        for (let i = 0; i < sentries.length; i++) {
-            const entryX = sentries[i]!;
+        const sorted = allEntries.sort((a, b) => a.start - b.start).filter(entry => Math.abs(entry.start - entry.end) >= sizeThreshold);
+        for (let i = 0; i < sorted.length; i++) {
+            const entryX = sorted[i]!;
             for (let j = 0; j < i; j++) {
-                const entryY = sentries[j]!;
+                const entryY = sorted[j]!;
                 if ((entryX.end - entryY.start) * (entryY.end - entryX.start) > 0.001)
                     overlaps.set(i, [...(overlaps.get(i) ?? []), j]);
             }
         }
         const depths: number[] = [];
-        for (let i = 0; i < sentries.length; i++) {
+        for (let i = 0; i < sorted.length; i++) {
             if (!overlaps.has(i)) depths.push(0);
             else {
                 let depth = 0;
@@ -212,8 +292,8 @@ export function TimelineTrack({
                 depths.push(depth);
             }
         }
-        return [depths, Math.max(...depths), sentries];
-    }, [entries, dragging, anchorTime, currentAnchorTime, snapDeltaStart, snapDeltaEnd, draft, moving, interval, resizing, selectedEntry?.symbol]);
+        return [depths, Math.max(...depths), sorted];
+    }, [entries, dragging, anchorTime, currentAnchorTime, snapDeltaStart, snapDeltaEnd, draft, moving, resizing, preview, interval, selectedEntry?.symbol]);
 
     function handleEntryDelete() {
         onEntryDelete?.();
@@ -238,16 +318,38 @@ export function TimelineTrack({
         setPlaying(false);
         setAnchor(x);
         setCurrentAnchor(x);
+        pointerInsideRef.current = true;
+        cancelledRef.current = false;
+        // freeze a single time origin for the whole interaction
+        const rect = containerRef.current?.getBoundingClientRect();
+        const relativeAnchorX = rect ? x - rect.left : 0;
+        const anchorOffset = rect
+            ? (relativeAnchorX - rect.width / 2) / (8 * 16) * interval
+            : 0;
+        interactionBaseRef.current = {
+            currentTime,
+            anchorTime: Math.min(
+                duration || 0,
+                Math.max(0, currentTime + anchorOffset)
+            ),
+        };
+        const cue = selectedEntry?.symbol as VTTCue | undefined;
         switch (interactionType) {
             case "move":
+                if (cue)
+                    dragSession.begin(cue, "move");
                 setMoving(true);
                 break;
-        
+
             case "resize-start":
+                if (cue)
+                    dragSession.begin(cue, "resize");
                 setResizing("start");
                 break;
 
             case "resize-end":
+                if (cue)
+                    dragSession.begin(cue, "resize");
                 setResizing("end");
                 break;
 
@@ -278,28 +380,95 @@ export function TimelineTrack({
     }
 
     function handleInteractionEnd() {
+        // Esc, an outside release, or a mid-drag selection switch already
+        // cancelled this interaction; never commit on the trailing mouseup
+        if (cancelledRef.current) {
+            cancelledRef.current = false;
+            setDragging(false);
+            setMoving(false);
+            setResizing(undefined);
+            pointerInsideRef.current = false;
+            return;
+        }
+        // a selection switch during the drag already cancelled the session;
+        // there is nothing left to commit
+        if ((moving || resizing) && !dragSession.session) {
+            setMoving(false);
+            setResizing(undefined);
+            pointerInsideRef.current = false;
+            return;
+        }
         if (dragging) {
             focusSelected();
             handleDraftCreate();
-        } else if (moving) {
-            focusSelected();
-            const snapDelta = (snapDeltaStart || snapDeltaEnd) ? Math.min(snapDeltaStart || Infinity, snapDeltaEnd || Infinity) : 0;
-            const delta = Math.round(((currentAnchorTime + snapDelta) - anchorTime) * 1000) / 1000;
-            onEntryMove?.(delta);
-            setMoving(false);
-        } else if (resizing && selectedEntry) {
-            focusSelected();
-            const sizeThreshold = interval / 20;
-            if (resizing === "start") {
-                const cleanedStart = Math.round(Math.min(currentAnchorTime + snapDeltaStart, selectedEntry.end - sizeThreshold) * 1000) / 1000;
-                onEntryResize?.(cleanedStart, selectedEntry.end);
-            } else {
-                const cleanedEnd = Math.round(Math.max(currentAnchorTime + snapDeltaEnd, selectedEntry.start + sizeThreshold) * 1000) / 1000;
-                onEntryResize?.(selectedEntry.start, cleanedEnd);
+            pointerInsideRef.current = false;
+            return;
+        }
+        if (moving) {
+            // releasing outside the container cancels the move and rolls back
+            if (!pointerInsideRef.current) {
+                handleInteractionCancel();
+                return;
             }
+            focusSelected();
+            const session = dragSession.session;
+            if (preview && session) {
+                const delta = Math.round((preview.start - session.originalStart) * 1000) / 1000;
+                onEntryMove?.(delta);
+            }
+            dragSession.commit();
+            setMoving(false);
+            onEntryInteractionCommit?.();
+            pointerInsideRef.current = false;
+            return;
+        }
+        if (resizing && selectedEntry) {
+            if (!pointerInsideRef.current) {
+                handleInteractionCancel();
+                return;
+            }
+            focusSelected();
+            if (preview) {
+                const cleanedStart = Math.round(preview.start * 1000) / 1000;
+                const cleanedEnd = Math.round(preview.end * 1000) / 1000;
+                onEntryResize?.(cleanedStart, cleanedEnd);
+            }
+            dragSession.commit();
             setResizing(undefined);
+            onEntryInteractionCommit?.();
+            pointerInsideRef.current = false;
         }
     }
+
+    function handleInteractionCancel() {
+        if (dragging) {
+            setDragging(false);
+        } else if (moving || resizing) {
+            // restores the cue's original timing without firing a commit; the
+            // cue was never mutated during the drag, so no refresh/history
+            // record is produced
+            dragSession.cancel();
+            setMoving(false);
+            setResizing(undefined);
+        }
+        cancelledRef.current = true;
+        pointerInsideRef.current = false;
+    }
+
+    // Esc cancels any in-flight interaction and restores the original timing
+    useEffect(() => {
+        if (!interacting) return;
+        function onKeyDown(e: KeyboardEvent) {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                handleInteractionCancel();
+            }
+        }
+        window.addEventListener("keydown", onKeyDown, true);
+        return () => window.removeEventListener("keydown", onKeyDown, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [interacting, moving, resizing, dragging]);
 
     function handleKeyboardMove(delta: number) {
         const entry = selectedEntry;
@@ -360,7 +529,7 @@ export function TimelineTrack({
 
     return <>
         {labelComponent}
-        <TimelineOverflowContainer 
+        <TimelineOverflowContainer
             ref={containerRef}
             onMouseDown={e => {
                 if (e.button !== 0) return;
@@ -384,18 +553,25 @@ export function TimelineTrack({
                 focusSelected();
                 setCurrentAnchor(touch.clientX);
             }}
+            onMouseEnter={() => {
+                pointerInsideRef.current = true;
+            }}
+            onMouseLeave={() => {
+                pointerInsideRef.current = false;
+                setInteractionCursor("default");
+            }}
             onMouseUp={handleInteractionEnd}
-            onMouseLeave={handleInteractionEnd}
-            onMouseEnter={handleInteractionEnd}
             onTouchEnd={handleInteractionEnd}
+            onTouchCancel={handleInteractionCancel}
+            data-testid="timeline-track-container"
             style={{
                 '--lines': Math.max(0, maxDepth),
                 cursor: interactionCursor
             } as CSSProperties}
         >
             <PlayheadLine />
-            <div 
-                className={typeof styling?.timelineTrackTape === 'string' ? styling.timelineTrackTape : undefined} 
+            <div
+                className={typeof styling?.timelineTrackTape === 'string' ? styling.timelineTrackTape : undefined}
                 style={{
                     ...(typeof styling?.timelineTrackTape === 'string' ? {} : styling?.timelineTrackTape),
                     width: `${duration / interval * 8}rem`,
@@ -404,7 +580,7 @@ export function TimelineTrack({
                     height: 'calc(100% - 1rem)',
                     marginTop: '0.5rem',
                     marginBottom: '0.5rem'
-                }} 
+                }}
                 ref={trackRef}
             >
             {
@@ -414,9 +590,9 @@ export function TimelineTrack({
                     const selected = !!selectedEntry?.symbol && (selectedEntry?.symbol === entry.symbol);
 
                     const disabled = !selected && interactionCursor === "ew-resize";
-                    
-                    return <ChosenTimelineElement 
-                        key={_draft ?? i} 
+
+                    return <ChosenTimelineElement
+                        key={_draft ?? i}
                         style={{
                             width: `${(end - start) / duration * 100}%`,
                             left: `${(start / duration) * 100}%`,
@@ -431,7 +607,7 @@ export function TimelineTrack({
                             setPlaying(false);
                             if (disabled) {
                                 return focusSelected();
-                            } 
+                            }
                             !(moving || resizing) && !(selectedRef.current === document.activeElement) && setCurrentTime(entry.start);
                             onEntrySelect?.(entry);
                         } : undefined}
@@ -444,16 +620,16 @@ export function TimelineTrack({
 
                             if (e.altKey && e.key === 'ArrowLeft') return handleKeyboardResize(e, true, true);
                             if (e.altKey && e.key === 'ArrowRight') return handleKeyboardResize(e, false, true);
-                            
+
                             if (meta && e.key === 'ArrowLeft') return handleKeyboardResize(e, false);
                             if (meta && e.key === 'ArrowRight') return handleKeyboardResize(e, true);
 
                             if (e.shiftKey && e.key === 'ArrowLeft') return handleKeyboardSnap(false);
                             if (e.shiftKey && e.key === 'ArrowRight') return handleKeyboardSnap(true);
-                            
+
                             if (e.key === 'ArrowLeft') return handleKeyboardMove(-delta);
                             if (e.key === 'ArrowRight') return handleKeyboardMove(delta);
-                            
+
                             if (e.key === 'Backspace' || e.key === 'Delete') return handleEntryDelete?.();
                             if (e.key === 'Enter') {
                                 e.preventDefault();
@@ -463,6 +639,7 @@ export function TimelineTrack({
                         } : undefined}
                         tabIndex={!_draft && !disabled ? 0 : -1}
                         selected={selected}
+                        data-testid={_draft ? undefined : `timeline-cue-${i}`}
                         data-timeline-selected={selected ? "true" : "false"}
                         data-timeline-sentry-index={i}
                         ref={selected ? selectedRef : undefined}

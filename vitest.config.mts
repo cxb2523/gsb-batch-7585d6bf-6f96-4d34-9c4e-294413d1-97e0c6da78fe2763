@@ -22,6 +22,10 @@ export default defineConfig({
                 test: {
                     name: "e2e",
                     include: ["e2e/**/*.test.{ts,tsx}"],
+                    // pinned: on Windows, Hyper-V reserves ephemeral ranges
+                    // (e.g. 63284-63383) which reject Vitest's default
+                    // browser API port 63315 with EACCES
+                    api: { port: 41731 },
                     browser: {
                         enabled: true,
                         headless: true,

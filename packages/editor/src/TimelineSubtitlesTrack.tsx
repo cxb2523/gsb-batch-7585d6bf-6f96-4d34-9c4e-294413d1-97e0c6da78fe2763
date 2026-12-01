@@ -6,6 +6,7 @@ import { TimelineTrack } from "./TimelineTrack";
 import { ClosedCaptioning } from "@phosphor-icons/react";
 import { useTimelineEditorContext } from './TimelineEditor';
 import { TimelineEntryLabel } from './TimelineEntryLabel';
+import { TimelineDragSessionProvider, useTimelineDragSessionContext } from "./TimelineDragSession";
 
 // this is a special version of useMediaTextTrack hook that tracks start and end time changes for resizes of cues
 interface TimeKeyedCue {
@@ -86,22 +87,23 @@ export function useTimelineSubtitleTrack() {
     return context;
 }
 
-export interface TimelineSubtitlesTrackProps { 
-    snap?: boolean, 
+export interface TimelineSubtitlesTrackProps {
+    snap?: boolean,
     id?: string,
     onTrackCuesChanged?: (track: TextTrack) => unknown,
     children?: React.ReactNode,
     labelComponent?: React.ReactElement
 }
 
-export function TimelineSubtitlesTrack({ 
-    id: defaultID, 
+function TimelineSubtitlesTrackInner({
+    id: defaultID,
     snap,
     onTrackCuesChanged,
     children,
     labelComponent
 }: TimelineSubtitlesTrackProps) {
     const { timelineInterval: interval } = useTimelineEditorContext();
+    const dragSession = useTimelineDragSessionContext();
 
     const textTrackList = useMediaTextTrackList();
     const element = Media.useMediaElement();
@@ -155,7 +157,6 @@ export function TimelineSubtitlesTrack({
     function handleCueDelete() {
         if (!selectedEntry) return;
         const cue = selectedEntry;
-        console.log(currentTrack);
         currentTrack?.removeCue(cue);
         setSelectedEntry(undefined);
         forceRefresh();
@@ -172,16 +173,25 @@ export function TimelineSubtitlesTrack({
         forceRefresh();
     }
 
+    function handleSelectEntry(entry?: { symbol?: unknown }) {
+        // switching selection while a drag is in flight must first cancel the
+        // uncommitted drag (rolling the cue back to its original timing)
+        if (dragSession.session) {
+            dragSession.cancel();
+        }
+        setSelectedEntry(entry && entry.symbol as VTTCue);
+    }
+
     return <TimelineSubtitleTrackContext.Provider value={{
         track: currentTrack,
         sync: forceRefresh,
         clear: handleEraseSubtitles
     }}>
-        <TimelineTrack 
+        <TimelineTrack
             labelComponent={
-                labelComponent ?? 
-                <TimelineEntryLabel 
-                    icon={<ClosedCaptioning size={21} weight='fill' />} 
+                labelComponent ??
+                <TimelineEntryLabel
+                    icon={<ClosedCaptioning size={21} weight='fill' />}
                     label="Subtitles"
                 />
             }
@@ -207,22 +217,25 @@ export function TimelineSubtitlesTrack({
                     cue.startTime = 0;
                     cue.endTime -= diff;
                 }
-                forceRefresh();
-            }}
-            entries={entries}
-            onEntrySelect={entry => {
-                setSelectedEntry(entry && entry.symbol as VTTCue);
-            }}
-            onEntryDelete={handleCueDelete}
-            onEntryEdit={() => {
-                propertiesRef.current?.querySelector("textarea")?.focus();
             }}
             onEntryResize={(start, end) => {
                 if (!selectedEntry) return;
                 const cue = selectedEntry;
                 cue.startTime = start;
                 cue.endTime = end;
+            }}
+            // exactly one refresh/change notification per committed drag.
+            // cancelled drags never mutate the cue, so they emit nothing.
+            onEntryInteractionCommit={() => {
                 forceRefresh();
+            }}
+            entries={entries}
+            onEntrySelect={entry => {
+                handleSelectEntry(entry);
+            }}
+            onEntryDelete={handleCueDelete}
+            onEntryEdit={() => {
+                propertiesRef.current?.querySelector("textarea")?.focus();
             }}
             selectedSymbol={selectedEntry}
             snap={snap}
@@ -244,4 +257,10 @@ export function TimelineSubtitlesTrack({
         }
         </TimelineSubtitleCueEditorContext.Provider>
     </TimelineSubtitleTrackContext.Provider>
+}
+
+export function TimelineSubtitlesTrack(props: TimelineSubtitlesTrackProps) {
+    return <TimelineDragSessionProvider>
+        <TimelineSubtitlesTrackInner {...props} />
+    </TimelineDragSessionProvider>;
 }
