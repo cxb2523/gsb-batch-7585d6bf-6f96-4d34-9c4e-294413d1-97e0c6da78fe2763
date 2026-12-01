@@ -36,10 +36,16 @@ export interface ParamHelpers<T> {
   $snapshot(subset?: readonly Keys<T>[]): Partial<T>;
   /** Writes what fits the schema in one batch and returns the keys it took. */
   $apply(values: object | null | undefined): string[];
+  /** Which keys `$apply` would take, and which it would skip, without writing anything. */
+  $validate(values: object | null | undefined): { accepted: string[]; rejected: string[] };
   $reset(subset?: readonly Keys<T>[]): void;
-  /** Forces the storage write. */
-  $flush(): void;
-  /** Stops persisting. */
+  /** Forces the storage write. True when localStorage took it (or there is nowhere to write). */
+  $flush(): boolean;
+  /** Whether a debounced write is still waiting. */
+  $pending(): boolean;
+  /** Writes anything waiting now; a no-op once `$stop` has run. */
+  $sync(): void;
+  /** Stops persisting; a preset write afterwards no longer flushes parameters. */
   $stop(): void;
   /** Retimes every parameter that travels. */
   $ease(ms: number): void;

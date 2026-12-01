@@ -139,12 +139,22 @@ const presets = createPresetStore(params, {
 presets.apply("ember");
 presets.apply({ speed: 2 });
 presets.load("mine");
-presets.save("mine");
-presets.remove("mine");
+const savedSnapshot: Partial<typeof DEFAULTS> | null = presets.save("mine");
+const removed: boolean = presets.remove("mine");
 presets.markCustom();
 presets.exportFile("look");
 presets.exportFile("look", presets.snapshot());
-presets.importFile(new File(["{}"], "look.json")).then((keys) => keys.length);
+presets.importFile(new File(["{}"], "look.json")).then((keys) => {
+  const refused: string[] = keys.rejected;
+  const error: Error | null = keys.error;
+  return keys.length + refused.length + (error ? 1 : 0);
+});
+const validation = params.$validate({ count: 1 });
+const wouldTake: string[] = validation.accepted;
+const wouldRefuse: string[] = validation.rejected;
+const pending: boolean = params.$pending();
+params.$sync();
+const flushed: boolean = params.$flush();
 const current: string = presets.current();
 const names: string[] = [...presets.builtinNames(), ...presets.userNames()];
 const json: string = presets.toJSON();

@@ -810,15 +810,21 @@ parameters:
 | --- | --- |
 | `params.$snapshot()` | plain object of the current values |
 | `params.$apply(values)` | write a batch of values, skipping unknown keys and wrong types |
+| `params.$validate(values)` | which keys `$apply` would take and which it would skip, writing nothing |
 | `params.$reset()` | back to defaults — every key, `exclude`d ones included |
 | `params.$toQuery()` | query string of everything that differs from defaults |
 | `params.$ease(ms)` | retime every parameter that travels |
 | `params.$flush()` | force the pending storage write |
+| `params.$pending()` | whether a write is still waiting |
+| `params.$sync()` | write anything waiting now; a no-op after `$stop()` |
 | `params.$stop()` | stop persisting |
 | `params.$clear()` | remove the stored save, and any write still waiting |
 
 Writes are debounced and flushed on `pagehide`, so dragging a slider doesn't hammer
-`localStorage` and closing the tab doesn't lose the last change.
+`localStorage` and closing the tab doesn't lose the last change. A preset store built on the
+same parameters calls `$sync()` before each of its own writes, so a preset can never land
+ahead of — or behind — the parameter save it was taken from. After `$stop()` (or `$clear()`)
+the preset store stops triggering parameter writes altogether.
 
 Only what differs from the defaults is stored, and nothing is written until something changes.
 A default you change later therefore reaches everyone who never moved that control, and
@@ -849,6 +855,18 @@ gives you the whole state to paste into a bug report.
 `presets.load(name)` is always the saved one, so a look saved under a built-in's name is still
 reachable. The picker of built-ins only appears when there are some, and it sits out
 panel-wide rerolls — rolling it would apply a whole preset over the roll.
+
+Every preset write brings the parameter save up to date first, so `save()`, `remove()` and a
+named import can't be overtaken by an older debounced parameter write. A write that
+`localStorage` refuses changes nothing in memory: `save()` returns `null`, `remove()` returns
+`false`, and the store keeps the presets it actually has.
+
+`presets.importFile(file)` takes a bare snapshot or a `{ name, params }` wrapper, applies the
+keys it names and leaves the rest alone. A file is applied whole or not at all — one value of
+the wrong type refuses it, and the resolved list names the keys that did not fit. It never
+rejects: a file that cannot be read or parsed resolves to an empty list with an `error`
+attached. `result.applied`, `result.rejected` and `result.error` say what happened, and a
+refused import leaves the parameters exactly as they were.
 
 `addPresets` builds four rows, not eight: the picker, the saved list with **Load** and **✕**
 beside it, the name field with **Save** beside it, and **Export** / **Import** sharing a row.
@@ -944,10 +962,13 @@ dragging needs position → value, drawing the thumb needs value → position �
 npm test           # the core, params/presets, example coverage, types, dist freshness, every page
 ```
 
-Seven suites, none of which need a browser except the last, which skips itself when no Chrome
+Eight suites, none of which need a browser except the last, which skips itself when no Chrome
 is installed:
 
-- **the reactive core and the params/preset layer**, in node
+- **the reactive core**, in node
+- **params/preset storage** — the two stores sharing `localStorage`: a preset write flushes
+  the parameters first, a refused write leaves memory alone, an import applies whole or not
+  at all, and a stopped store writes nothing, in node
 - **stress** — the core under load: 20 000 effects on one signal, a 2 000-deep chain, 100 000
   writes in a batch, 50 000 create/stop cycles. It asserts on counts rather than on the clock
   (every subscriber ran exactly once; nothing runs after `stop()`), so it does not go red on a

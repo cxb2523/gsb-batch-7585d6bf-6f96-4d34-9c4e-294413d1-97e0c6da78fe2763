@@ -738,6 +738,30 @@
       store.remove("mine");
       check("delete removes it", !store.userNames().includes("mine"));
 
+      // an imported wrapper names the preset in effect, and the snapshot is what it applied
+      {
+        const wrapped = new File(
+          [JSON.stringify({ name: "imported", params: { amount: 0.33 } })],
+          "w.json",
+          { type: "application/json" }
+        );
+        const outcome = await store.importFile(wrapped);
+        check("an imported wrapper applies its keys", params.amount() === 0.33, String(params.amount()));
+        check("…sets current to its name", store.current() === "imported", store.current());
+        check("…and the snapshot matches", params.$snapshot().amount === 0.33);
+        check("…and it is listed as saved", store.userNames().includes("imported"));
+        check("…and the file is reported as applied", outcome.applied.join() === "amount", outcome.applied.join());
+        // …and one value of the wrong type refuses the whole file, leaving the parameters be
+        const before = JSON.stringify(params.$snapshot());
+        const bad = await store.importFile(
+          new File([JSON.stringify({ params: { amount: 0.5, mode: 7 } })], "bad.json", { type: "application/json" })
+        );
+        check("a wrong-typed wrapper is refused whole", bad.rejected.join() === "mode", bad.rejected.join());
+        check("…and changes no parameter", JSON.stringify(params.$snapshot()) === before);
+        store.remove("imported");
+        store.markCustom();
+      }
+
       // --- regressions ------------------------------------------------------------------
 
       // steps that are not powers of ten must keep their own grid (0.05 used to snap to 0.1)
@@ -1007,7 +1031,7 @@
         const applied = await fileStore.importFile(file);
         check("importFile applied the file", fileParams.amount() === 0.25 && fileParams.tint() === "#2f6fd0",
           `${fileParams.amount()} ${fileParams.tint()}`);
-        check("…and reported what it applied", applied.includes("amount") && applied.includes("tint"),
+        check("…and reported what it applied", applied.applied.includes("amount") && applied.applied.includes("tint"),
           applied.join(","));
 
         // a wrapped file, the shape a hand-written preset tends to take
@@ -1031,11 +1055,19 @@
           check("…and saves no preset under it", namedStore.userNames().length === 0);
         }
 
-        // and a broken one rejects rather than throwing into the void
-        let rejected = false;
-        await fileStore.importFile(new File(["{ not json"], "bad.json")).catch(() => (rejected = true));
-        check("a malformed file rejects", rejected);
+        // and a broken one resolves with an error rather than throwing into the void
+        const broken = await fileStore.importFile(new File(["{ not json"], "bad.json"));
+        check("a malformed file resolves with an error", broken.error instanceof Error && broken.applied.length === 0,
+          String(broken.error));
         check("…leaving the values alone", fileParams.amount() === 0.75, String(fileParams.amount()));
+
+        // a value of the wrong type refuses the file whole, naming the key
+        const refused = await fileStore.importFile(
+          new File([JSON.stringify({ amount: 0.1, tint: "red" })], "bad-type.json", { type: "application/json" })
+        );
+        check("a wrong-typed value refuses the import", refused.rejected.join() === "tint", refused.rejected.join());
+        check("…and nothing was applied", fileParams.amount() === 0.75 && fileParams.tint() === "#2f6fd0",
+          `${fileParams.amount()} ${fileParams.tint()}`);
       }
 
       // --- names, ranges and what a field shows -------------------------------------------

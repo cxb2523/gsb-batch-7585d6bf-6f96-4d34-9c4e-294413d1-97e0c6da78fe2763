@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `params.$validate(values)` reports which keys `$apply` would take and which it would skip,
+  without writing anything. `params.$pending()` says whether a debounced write is waiting, and
+  `params.$sync()` writes it now — a no-op once `$stop` has run.
+- `store.save()` returns `null` and `store.remove()` returns `false` when `localStorage`
+  refuses the write; `store.importFile()` resolves with `applied`, `rejected` and `error`.
+
+### Changed
+
+- The preset store brings the parameter save up to date before each of its own writes
+  (`save`, `remove`, a named `importFile`), so a debounced parameter write can no longer land
+  after a preset with older values. After `params.$stop()` or `params.$clear()` it stops
+  triggering parameter writes at all.
+- A preset write that `localStorage` refuses leaves memory untouched — the saved list, the
+  name in effect and the preset on disk keep what they had.
+- `store.importFile()` applies a file whole or not at all: one value of the wrong type refuses
+  it and names the keys at fault, so the parameters never enter a partial state. It resolves
+  rather than rejecting, including for a file that is not valid JSON; check `result.error`.
+
 ## 0.2.1
 
 ### Changed

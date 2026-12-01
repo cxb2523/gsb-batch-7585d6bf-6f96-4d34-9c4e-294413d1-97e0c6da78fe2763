@@ -14,6 +14,15 @@ export interface PresetStoreOptions<T> {
   onApply?: ((applied: string | object, keys: string[]) => void) | null;
 }
 
+export interface ImportResult {
+  /** Keys taken from the file; empty when it was refused. */
+  readonly applied: string[];
+  /** Keys that did not fit the schema; empty when the file was taken. */
+  readonly rejected: string[];
+  /** Set when the file could not be read or parsed. */
+  readonly error: Error | null;
+}
+
 export interface PresetStore<T> {
   /** The name of the preset in effect. */
   readonly current: Signal<string>;
@@ -25,11 +34,18 @@ export interface PresetStore<T> {
   /** A saved preset by name, whatever it is called. */
   load(name: string): string[];
   markCustom(): void;
-  save(name: string): Partial<T>;
-  remove(name: string): void;
+  /** Saves the current values. Null when localStorage refused the write (memory unchanged). */
+  save(name: string): Partial<T> | null;
+  /** Removes a saved preset. False when localStorage refused the write (memory unchanged). */
+  remove(name: string): boolean;
   /** Downloads `values`, or the saved preset of that name, or the current state. */
   exportFile(name?: string, values?: unknown): void;
-  importFile(file: Blob): Promise<string[]>;
+  /**
+   * Reads a preset file. Resolves to the keys applied, or — when the file was refused whole
+   * — the keys that did not fit the schema. Never rejects. `applied`, `rejected` and `error`
+   * are attached to the list so the two cases can be told apart.
+   */
+  importFile(file: Blob): Promise<string[] & ImportResult>;
   toJSON(): string;
 }
 

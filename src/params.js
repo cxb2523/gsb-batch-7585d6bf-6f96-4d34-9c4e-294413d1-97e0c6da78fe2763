@@ -81,6 +81,9 @@ export function createParams(defaults, options = {}) {
 
   const keys = Object.keys(defaults);
   const persisted = keys.filter((k) => !exclude.includes(k));
+  // Which keys exist is decided by `defaults`, not by the prototype chain: a preset with a
+  // key called "constructor" is not a parameter, and must not reach a helper's `.set`.
+  const schema = new Set(keys);
 
   let stored = storageKey ? readStorage(storageKey) : {};
   if (migrate) stored = migrate(stored) || stored;
@@ -138,16 +141,31 @@ export function createParams(defaults, options = {}) {
   // Only values that match the schema are taken, and all of them land in one batch so
   // downstream effects run once for the whole preset rather than once per key.
   const apply = (values) => {
-    if (!values || typeof values !== "object") return [];
+    if (!values || typeof values !== "object" || Array.isArray(values)) return [];
     const applied = [];
     batch(() => {
       for (const [key, value] of Object.entries(values)) {
-        if (!(key in params) || !fits(value, defaults[key])) continue;
+        if (!schema.has(key) || !fits(value, defaults[key])) continue;
         params[key].set(value);
         applied.push(key);
       }
     });
     return applied;
+  };
+
+  // A dry run of apply(): which keys would be taken and which would not. The preset store
+  // uses it to refuse an import whole rather than landing half of one — a file that names a
+  // bad value should change nothing, not apply the keys around it.
+  const validate = (values) => {
+    const accepted = [];
+    const rejected = [];
+    if (!values || typeof values !== "object" || Array.isArray(values)) {
+      return { accepted, rejected };
+    }
+    for (const [key, value] of Object.entries(values)) {
+      (schema.has(key) && fits(value, defaults[key]) ? accepted : rejected).push(key);
+    }
+    return { accepted, rejected };
   };
 
   // Resets everything by default, transient keys included — "reset to defaults" that
@@ -159,15 +177,17 @@ export function createParams(defaults, options = {}) {
   const atDefault = (key) => String(params[key].target()) === String(defaults[key]);
 
   let timer = null;
-  let flush = () => {};
+  // With no storage key there is nowhere to write, and nothing to fail — a flush reports so.
+  let flush = () => true;
   let stop = () => {};
+  let stopped = false;
 
   if (storageKey) {
     // Only what differs from the defaults is kept, so a changed default reaches untouched controls.
     flush = () => {
       clearTimeout(timer);
       timer = null;
-      writeStorage(storageKey, snapshot(persisted.filter((key) => !atDefault(key))));
+      return writeStorage(storageKey, snapshot(persisted.filter((key) => !atDefault(key))));
     };
 
     // One effect per key rather than a single effect reading all of them. An effect
@@ -205,10 +225,22 @@ export function createParams(defaults, options = {}) {
     stop = () => {
       clearTimeout(timer);
       timer = null;
+      stopped = true;
       stops.forEach((s) => s());
       if (canListen) removeEventListener("pagehide", onHide);
     };
   }
+
+  // Brings the storage in line with what is in memory, for a caller that is about to write
+  // something else and must not leave an older save behind — a preset write, say. A pending
+  // debounced write is flushed; with nothing waiting there is nothing stale to push, so the
+  // save on disk (which the store started from) is left alone. Once $stop has run the store
+  // no longer persists, and this becomes a no-op: a preset saved afterwards must not bring
+  // parameter writes back to life.
+  const sync = () => {
+    if (!storageKey || stopped) return;
+    if (timer !== null) flush();
+  };
 
   const helpers = {
     $defaults: defaults,
@@ -216,9 +248,16 @@ export function createParams(defaults, options = {}) {
     $persisted: persisted,
     $snapshot: snapshot,
     $apply: apply,
+    // Which keys apply() would take and which it would skip, without writing anything.
+    $validate: validate,
     $reset: reset,
     $flush: flush,
     $stop: stop,
+    // What is still waiting to be written, so the preset store can tell before it asks for
+    // a flush. False once the store has been stopped.
+    $pending: () => timer !== null,
+    // Writes anything waiting now; see sync() above.
+    $sync: sync,
     // Retimes every parameter that travels; 0 makes them arrive at once.
     $ease: (ms) => {
       for (const key of keys) {
@@ -226,6 +265,7 @@ export function createParams(defaults, options = {}) {
       }
     },
     // Drops the save and any write still waiting, so a reload comes back to the defaults.
+    // The waiting write is dropped, not forced: the save is going away, not being updated.
     $clear: () => {
       clearTimeout(timer);
       timer = null;

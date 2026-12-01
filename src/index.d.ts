@@ -71,7 +71,7 @@ export { mixColors, mixRgb, hexToRgb } from "./color.js";
 export type { ColorCodec, ColorFormat } from "./color.js";
 
 export { createPresetStore, copyText } from "./presets.js";
-export type { PresetStore, PresetStoreOptions } from "./presets.js";
+export type { PresetStore, PresetStoreOptions, ImportResult } from "./presets.js";
 
 export { bindKey } from "./keyboard.js";
 export type { BindKeyOptions } from "./keyboard.js";

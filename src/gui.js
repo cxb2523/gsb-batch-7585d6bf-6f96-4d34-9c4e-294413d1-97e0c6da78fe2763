@@ -1693,16 +1693,28 @@ class GUI {
     created.save = attach(created.name, opts.saveLabel || "Save", "Save the current values", () => {
       const key = name().trim();
       if (!key) return;
-      store.save(key);
-      refresh(key);
+      // A write localStorage refused leaves the saved list as it was, so the picker is only
+      // re-pinned to the new name when there is a preset to pin it to.
+      if (store.save(key)) refresh(key);
+      else refresh();
     });
 
-    // A malformed file rejects; without the catch that surfaces as an unhandled rejection
-    // and the user gets no sign that anything happened.
+    // importFile resolves with what it applied, or — when the file was refused — the keys
+    // that did not fit. Either kind of failure is surfaced the same way: the reason is named
+    // in the warning, and `onImportError` is handed it.
     const importFile = (file) =>
       store
         .importFile(file)
-        .then(() => refresh(store.current.peek()))
+        .then((result) => {
+          const error = result.error || (result.rejected.length
+            ? new Error(`refused: ${result.rejected.join(", ")}`)
+            : null);
+          if (error) {
+            console.warn("[guspira] could not import preset:", error);
+            if (opts.onImportError) opts.onImportError(error);
+          }
+          refresh(store.current.peek());
+        })
         .catch((e) => {
           console.warn("[guspira] could not import preset:", e);
           if (opts.onImportError) opts.onImportError(e);
