@@ -95,7 +95,7 @@ export async function boot(q, loader, onReady) {
     beforeShot: (name) => {
       if (name === 'hero' || name === 'motion') {
         fixed = null; hold = name === 'hero';
-        flight.reset(); chase.snap(flight);
+        flight.reset(); air.reset(); chase.snap(flight);
         if (controls) { controls.started = true; controls.paused = false; }
       } else { fixed = { pos: shots[name].position, at: shots[name].target }; hold = true; }
     },
@@ -152,7 +152,7 @@ export async function boot(q, loader, onReady) {
       else if (what === 'pause') { sound.hush(true); if (showHud) { hintEl.hidden = false; requestAnimationFrame(() => hintEl.classList.add('on')); } }
       else if (what === 'resume') { sound.hush(false); hintEl.classList.remove('on'); timer.reset(); }
       else if (what === 'mute') sound.setMuted(!sound.muted);
-      else if (what === 'reset') { flight.reset(); chase.snap(flight); }
+      else if (what === 'reset') { flight.reset(); air.reset(); chase.snap(flight); }
       else if (what === 'key') { if (controls.started) sound.start(); void arg; }
     },
   });
@@ -250,10 +250,10 @@ export async function boot(q, loader, onReady) {
   // test hooks: dev server or ?debug only, never in a plain production page
   if (!debug) return;
   window.__ink = {
-    gpu, world, flight, air, camera, renderer, scene, U, buildMs, sound, tick, controls, planeScreen, steps: done,
+    gpu, world, flight, air, camera, renderer, scene, U, buildMs, sound, tick, timer, controls, planeScreen, steps: done,
     fps: () => fps,
     info: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries }),
-    cam(name) { if (name === 'hero') { flight.reset(); flight.pose(plane); chase.snap(flight); } else setFixed(CAMERAS[name]); },
+    cam(name) { if (name === 'hero') { flight.reset(); air.reset(); flight.pose(plane); chase.snap(flight); } else setFixed(CAMERAS[name]); },
     // social preview: one composed frame with the title lettered in pen
     async og(name = 'og-image', w = 1280, h = 640) {
       const { Pen } = await import('./draw/ink.js');
@@ -261,6 +261,7 @@ export async function boot(q, loader, onReady) {
       const pr = renderer.getPixelRatio();
       renderer.setPixelRatio(1); renderer.setSize(w, h, false);
       flight.reset();
+      air.reset();
       flight.pos.set(96, 66, 372); flight.yaw = 0.2; flight.pitch = 0.02; flight.roll = 0.3; flight._dir();
       flight.pose(plane);
       camera.up.set(0, 1, 0); camera.fov = 46; camera.aspect = w / h;
@@ -314,6 +315,9 @@ export async function boot(q, loader, onReady) {
       controls.locked = was;
       return { pos: flight.pos.toArray().map((v) => +v.toFixed(1)), speed: +flight.speed.toFixed(1), pitch: +flight.pitch.toFixed(2), roll: +flight.roll.toFixed(2), yaw: +flight.yaw.toFixed(2), stall: +flight.stall.toFixed(2), stick: [+controls.stick.x.toFixed(2), +controls.stick.y.toFixed(2)] };
     },
+    // render one frame with an explicit timestep, leaving the pause flag alone.
+    // Lets checks observe a genuinely paused frame (dt 0) without rAF timing
+    frameAt(dt) { frame(dt); },
     // time whole frames including the GPU finishing its work, at a set size
     async bench(n = 120, w = 1920, h = 1080) {
       const pr = renderer.getPixelRatio();

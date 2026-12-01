@@ -76,9 +76,19 @@ export class Air {
         const m = new THREE.Mesh(new THREE.PlaneGeometry(lw, lh), cloudMaterial(tex));
         m.position.set(cx, cy, cz); m.rotation.y = la; m.renderOrder = 3;
         scene.add(m);
-        this.layers.push({ c: d.canvas, ctx: d.canvas.getContext('2d'), tex, mesh: m, cx, cy, cz, nx, nz, rx, rz, w: lw, h: lh, base: cx, bz: cz, drift: this.rnd.range(0.6, 1.4), dirty: false });
+        // keep an untouched copy of the drawing so a reset can lay the clean
+        // cloud back without rebuilding the whole scene
+        const clean = canvas(d.canvas.width, d.canvas.height);
+        clean.getContext('2d').drawImage(d.canvas, 0, 0);
+        this.layers.push({ c: d.canvas, ctx: d.canvas.getContext('2d'), clean, tex, mesh: m, cx, cy, cz, nx, nz, rx, rz, w: lw, h: lh, base: cx, bz: cz, drift: this.rnd.range(0.6, 1.4), queued: false });
       }
     }
+    // Layers whose canvas changed wait here for their texture upload. It is a
+    // FIFO with a per-frame budget: a layer is enqueued once and keeps its
+    // place no matter how often it is smudged again, so clouds later in the
+    // list can never starve behind ones the plane is still inside.
+    this.queue = [];
+    this.uploadBudget = 3;
     // scratch for smudging: a soft round sample of the drawing
     this.sr = 40;
     this.scratch = canvas(this.sr * 2, this.sr * 2);
@@ -143,7 +153,48 @@ export class Air {
     c.fillStyle = g;
     c.beginPath(); c.arc(0, 0, 1, 0, 7); c.fill();
     c.restore();
-    L.dirty = true;
+    this.enqueue(L);
+  }
+
+  // Mark a layer's texture for re-upload. Each layer joins the queue at most
+  // once, so it cannot be pushed to the back by further smears while waiting;
+  // its next upload always carries the newest pixels of its canvas.
+  enqueue(L) {
+    if (L.queued) return;
+    L.queued = true;
+    this.queue.push(L);
+  }
+
+  // Re-upload at most `uploadBudget` queued textures this frame, oldest first.
+  // Every layer reaches the front in bounded time even if other clouds keep
+  // getting smudged, and no frame ever uploads the whole sky at once.
+  flushUploads() {
+    let n = Math.min(this.uploadBudget, this.queue.length);
+    while (n-- > 0) {
+      const L = this.queue.shift();
+      L.tex.needsUpdate = true;
+      L.queued = false;
+    }
+  }
+
+  // Put every cloud sheet back the way it was drawn. The canvases are restored
+  // synchronously and every layer is queued for re-upload — including ones
+  // already waiting, whose pending refresh must survive the reset rather than
+  // being dropped. The queue still drains under the per-frame budget, so the
+  // clean clouds appear over a few frames instead of one white flash.
+  reset() {
+    for (const L of this.layers) {
+      L.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      L.ctx.globalAlpha = 1;
+      L.ctx.globalCompositeOperation = 'source-over';
+      L.ctx.filter = 'none';
+      L.ctx.clearRect(0, 0, L.c.width, L.c.height);
+      L.ctx.drawImage(L.clean, 0, 0);
+      L.lastX = undefined; L.lastY = undefined; L.lastT = undefined;
+      this.enqueue(L);
+    }
+    this.smudges = 0;
+    this.inCloud = 0;
   }
 
   stroke(o) { if (this.strokes.length < 160) this.strokes.push(o); }
@@ -154,10 +205,14 @@ export class Air {
     let inCloud = 0;
 
     // ---- clouds drift a little, and smudge where the plane passes ----
+    // A paused frame has dt === 0: the picture must simply hold. Without this
+    // guard a plane parked inside a sheet would be re-smeared on every paused
+    // frame, and the queued marks would land as a jump when play resumes.
     for (const L of this.layers) {
       const sway = Math.sin(t * 0.05 * L.drift + L.base * 0.01) * 14;
       L.cx = L.base + L.rx * sway; L.cz = L.bz + L.rz * sway;
       L.mesh.position.x = L.cx; L.mesh.position.z = L.cz;
+      if (dt <= 0) continue;
       const dx = f.pos.x - L.cx, dy = f.pos.y - L.cy, dz = f.pos.z - L.cz;
       const d = dx * L.nx + dz * L.nz;
       if (Math.abs(d) > 7) continue;
@@ -172,8 +227,7 @@ export class Air {
       inCloud = Math.max(inCloud, k);
       this.smudges++;
     }
-    let uploads = 0;
-    for (const L of this.layers) if (L.dirty && uploads < 3) { L.tex.needsUpdate = true; L.dirty = false; uploads++; }
+    this.flushUploads();
     this.inCloud = inCloud;
 
     // ---- wind strokes ----
