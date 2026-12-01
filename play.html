@@ -8,7 +8,7 @@
 <meta name="description" content="在浏览器里直接运行 GBA 游戏：支持倍速加速、即时存档读档、金手指与手机虚拟手柄。">
 <meta name="theme-color" content="#0b0f14">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/style.css?v=11">
+<link rel="stylesheet" href="assets/style.css?v=12">
 <!-- 百度统计 -->
 <script>
 var _hmt = _hmt || [];
@@ -47,6 +47,8 @@ var _hmt = _hmt || [];
       <div class="player-titlebar">
         <h1 id="game-title-h">~</h1>
         <span class="meta" id="game-meta"></span>
+        <button class="btn btn-sm btn-primary" id="btn-switch-game" type="button"
+                data-open="#switch-modal" title="不刷新页面，直接换一款游戏">🔄 切换游戏</button>
       </div>
 
       <!-- 自建工具栏 -->
@@ -75,6 +77,8 @@ var _hmt = _hmt || [];
         </div>
         <span class="divider"></span>
         <div class="tool-group">
+          <button class="btn btn-sm btn-primary" type="button" data-open="#switch-modal"
+                  title="不刷新页面，直接换一款游戏">🔄 切换游戏</button>
           <button class="btn btn-sm" data-quicksave title="快捷键 1">⚡ 快速存</button>
           <button class="btn btn-sm" data-quickload title="快捷键 2">⚡ 快速读</button>
           <button class="btn btn-sm" data-open="#slots-modal" title="5 个存档槽">💾 存档槽</button>
@@ -150,6 +154,29 @@ var _hmt = _hmt || [];
   </div>
 </main>
 
+<!-- ============ 切换游戏（页内换游戏，不整页刷新） ============ -->
+<div class="modal" id="switch-modal">
+  <div class="modal-card">
+    <div class="modal-head"><h3>切换游戏</h3><button class="close" aria-label="关闭">×</button></div>
+    <div class="modal-body">
+      <p style="font-size:.84rem">同一页面内换游戏：会按新游戏重新解析信息、重新准备 ROM 并重启模拟器。
+        快速存档、5 个槽位、金手指勾选都按游戏 id 分别保存；倍速与画面档位也会切到新游戏自己的选择。
+        切换中可以连续点选，只有最后选中的那款会生效。</p>
+      <div id="switch-status" class="switch-status" hidden>
+        <span class="spinner"></span><span id="switch-status-text"></span>
+      </div>
+      <div id="switch-error" class="notice warn" hidden style="margin:10px 0 0"></div>
+      <div id="switch-list" class="switch-list" data-loading="1">
+        <div class="loading"><span class="spinner"></span>正在读取游戏清单…</div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-sm" id="btn-switch-refresh" type="button" style="margin-right:auto">刷新清单</button>
+      <button class="btn btn-sm close" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- ============ 存档槽 ============ -->
 <div class="modal" id="slots-modal">
   <div class="modal-card">
@@ -217,6 +244,6 @@ var _hmt = _hmt || [];
 <script src="assets/config.js?v=11"></script>
 <script src="assets/store.js?v=11"></script>
 <script src="assets/common.js?v=11"></script>
-<script src="assets/player.js?v=11"></script>
+<script src="assets/player.js?v=12"></script>
 </body>
 </html>
