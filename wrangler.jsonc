@@ -1,0 +1,16 @@
+{
+  // Cloudflare Workers 部署配置。
+  // 双击部署前先确认已经 npx wrangler login 过一次。
+  "name": "pokemon-gba-online",
+  "compatibility_date": "2025-09-24",
+
+  "assets": {
+    "directory": ".",
+    // 无后缀地址（/play、/pages/about）自动对应到同名 .html 文件。
+    // 注意：开了这个之后，/play.html 会被自动跳成 /play，
+    // 所以 _redirects 里绝不能再写 “/play → /play.html”，否则会无限重定向。
+    "html_handling": "auto-trailing-slash",
+    // 找不到的地址返回站内 404.html
+    "not_found_handling": "404-page"
+  }
+}

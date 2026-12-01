@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,follow">
+<title>在线玩 - 宝可梦改版 GBA 在线玩</title>
+<meta name="description" content="在浏览器里直接运行 GBA 游戏：支持倍速加速、即时存档读档、金手指与手机虚拟手柄。">
+<meta name="theme-color" content="#0b0f14">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css?v=11">
+<!-- 百度统计 -->
+<script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?e59488e55d18086460ca80685023cd16";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="brand-mark"></span><span data-site-name>GBA 在线玩</span></a>
+    <button class="menu-toggle" aria-label="菜单">☰</button>
+    <nav class="nav">
+      <a href="index.html">首页</a>
+      <a href="games/">全部游戏</a>
+      <a href="index.html#howto">怎么玩</a>
+      <a href="pages/about.html">关于</a>
+      <a href="pages/dmca.html">版权</a>
+    </nav>
+  </div>
+</header>
+
+<main class="player-page">
+  <div class="wrap">
+    <div class="breadcrumb"><a href="index.html">首页</a>
+      <a href="games/">全部游戏</a> / <span id="game-title">载入中</span></div>
+  </div>
+
+  <div class="wrap">
+    <div class="player-shell">
+      <div class="player-titlebar">
+        <h1 id="game-title-h">~</h1>
+        <span class="meta" id="game-meta"></span>
+      </div>
+
+      <!-- 自建工具栏 -->
+      <div class="toolbar">
+        <div class="tool-group">
+          <span class="label">加速</span>
+          <div class="seg">
+            <button data-speed="1">×1</button>
+            <button data-speed="2">×2</button>
+            <button data-speed="4">×4</button>
+            <button data-speed="8">×8</button>
+            <button data-speed="0">MAX</button>
+          </div>
+        </div>
+        <span class="divider"></span>
+        <div class="tool-group">
+          <span class="label">画面</span>
+          <div class="seg">
+            <button data-size="0">适应</button>
+            <button data-size="1">1×</button>
+            <button data-size="2">2×</button>
+            <button data-size="3">3×</button>
+            <button data-size="4">4×</button>
+            <button data-size="5">5×</button>
+          </div>
+        </div>
+        <span class="divider"></span>
+        <div class="tool-group">
+          <button class="btn btn-sm" data-quicksave title="快捷键 1">⚡ 快速存</button>
+          <button class="btn btn-sm" data-quickload title="快捷键 2">⚡ 快速读</button>
+          <button class="btn btn-sm" data-open="#slots-modal" title="5 个存档槽">💾 存档槽</button>
+          <button class="btn btn-sm" data-open="#cheats-modal">✨ 金手指</button>
+          <button class="btn btn-sm" data-open="#sav-modal">📁 .sav</button>
+          <button class="btn btn-sm" data-ejs-menu title="键位 / 音量 / 画面">⚙ 设置</button>
+          <button class="btn btn-sm" data-fs type="button" title="全屏玩（手机横过来更舒服）"
+                  aria-pressed="false">🔳 全屏</button>
+        </div>
+        <span class="tip" id="speed-tag">正常速度</span>
+      </div>
+
+      <!-- screen-box 由我们控制尺寸；EJS 会重写 #game 的内联样式，所以不能直接设在 #game 上 -->
+      <div id="screen-box"><div id="game" tabindex="-1"></div></div>
+
+      <!-- 手机竖屏的一句提醒；点过「知道了」就记在本机，不再出现 -->
+      <div class="rotate-hint" id="rotate-hint" hidden>
+        📱 竖屏时画面偏小，把手机横过来玩，画面能大一倍多。
+        <button type="button" id="rotate-hint-ok">知道了</button>
+      </div>
+
+      <!-- 模拟器自带控制条（键位设置、音量等）默认收起在这里，避免遮挡画面 -->
+      <div id="ejs-dock" hidden></div>
+
+      <!-- 全屏时浮在右上角的退出按钮。原生全屏只显示「全屏元素」这一支，
+           所以必须放在播放器面板里面，不能放外面。 -->
+      <button class="fs-exit" type="button" data-fs>✕ 退出全屏</button>
+    </div>
+
+    <div class="btn-row" style="justify-content:flex-start;margin-top:12px">
+      <span class="tag" id="start-hint">提示：按住 <strong>Shift</strong> 临时加速 · <strong>1</strong> 快速存档 · <strong>2</strong> 快速读档</span>
+    </div>
+
+    <div id="player-error" style="display:none"></div>
+
+    <div class="ad ad-slot-below-player" data-ad="belowPlayer"><span class="ad-label">广告位</span></div>
+
+    <div class="stat-row">
+      <div class="stat"><b>×8</b><span>最高倍速（可调 MAX 不限速）</span></div>
+      <div class="stat"><b>5 槽</b><span>即时存档，存在本机浏览器</span></div>
+      <div class="stat"><b>.sav</b><span>电池存档随时导入导出</span></div>
+      <div class="stat"><b>Shift</b><span>按住临时加速</span></div>
+    </div>
+
+    <section>
+      <div class="section-head"><h2>玩法与说明</h2></div>
+      <p id="game-desc" style="max-width:76ch"></p>
+      <div class="card-tags" id="game-tags" style="margin-bottom:18px"></div>
+      <div class="notice">
+        <p><strong>关于按键：</strong>方向键控制方向，<code>A</code> = A 键，<code>S</code> = B 键，
+          <code>Q</code> = L 键，<code>W</code> = R 键，<code>D</code> = Select，<code>F</code> = Start。
+          按住 <code>Shift</code> 可以临时加速。自己改过键位后会记住，下次打开还是你改的那套。</p>
+        <p><strong>关于存档：</strong>「快速存 / 快速读」对应键盘上的 <code>1</code> 和 <code>2</code>，
+          随手存一下最方便；「存档槽」里有 5 个槽位，会带一张画面缩略图；
+          两种存档都存在你自己的浏览器里，关掉网页也不会丢。</p>
+        <p>默认速度 ×1、默认画面 3×，你在工具栏里的选择会被记住，下次打开还是你选的那档。
+          如果按了没反应，用鼠标点一下游戏画面再按一次即可
+          —— 浏览器需要先知道你把焦点放在游戏上了。手机端会自动显示虚拟手柄，
+          竖屏时手柄排在画面下方、不会挡住游戏，想更爽就点「🔳 全屏」或把手机横过来；
+          想改键位可以点工具栏的「⚙ 设置」→「控制设置」。</p>
+      </div>
+    </section>
+
+    <section id="shots-section">
+      <div class="section-head"><h2>游戏画面</h2></div>
+      <div class="grid" id="shots" style="grid-template-columns:repeat(auto-fill,minmax(230px,1fr))"></div>
+    </section>
+
+    <section>
+      <div class="section-head"><h2>继续玩点别的</h2></div>
+      <a class="btn" href="index.html">← 回到游戏库</a>
+    </section>
+  </div>
+</main>
+
+<!-- ============ 存档槽 ============ -->
+<div class="modal" id="slots-modal">
+  <div class="modal-card">
+    <div class="modal-head"><h3>即时存档</h3><button class="close" aria-label="关闭">×</button></div>
+    <div class="modal-body">
+      <p style="font-size:.84rem">存档保存在你自己的浏览器里，不会上传。换设备时用「导出存档文件」搬过去。</p>
+      <div id="slot-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-sm" id="btn-export-state">导出存档文件</button>
+      <button class="btn btn-sm" id="btn-import-state">读取存档文件</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 金手指 ============ -->
+<div class="modal" id="cheats-modal">
+  <div class="modal-card">
+    <div class="modal-head"><h3>金手指</h3><button class="close" aria-label="关闭">×</button></div>
+    <div class="modal-body">
+      <div class="notice warn" style="margin-top:0">
+        <p>金手指可能影响存档兼容性，建议先存一个即时存档再开启。部分代码需要重启游戏才生效。</p>
+      </div>
+      <div id="cheat-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-sm close">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 电池存档 ============ -->
+<div class="modal" id="sav-modal">
+  <div class="modal-card">
+    <div class="modal-head"><h3>.sav 电池存档</h3><button class="close" aria-label="关闭">×</button></div>
+    <div class="modal-body">
+      <p style="font-size:.84rem">这是游戏内部的存盘文件（游戏里「保存」产生的）。
+        把它导出可以备份或换设备；导入别人分享的存档就能直接从那份进度开始。</p>
+      <div id="preset-saves" style="margin-bottom:16px"></div>
+      <div class="btn-row" style="justify-content:flex-start">
+        <button class="btn btn-sm" id="btn-export-sav">⬇ 导出当前 .sav</button>
+        <button class="btn btn-sm" id="btn-import-sav">⬆ 导入 .sav 文件</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="cols">
+      <div><a href="index.html">首页</a>
+      <a href="games/">全部游戏</a></div>
+      <div><a href="pages/about.html">关于本站</a></div>
+      <div><a href="pages/dmca.html">版权与删除请求</a></div>
+      <div><a href="pages/privacy.html">隐私政策</a></div>
+    </div>
+    <div class="legal">
+      <p>本站仅提供开源模拟器运行环境。游戏版权归各自权利人所有，如权利人认为内容不当，
+        请联系 <a data-contact-email href="mailto:contact@suilang.cc">contact@suilang.cc</a>，我们会及时处理。</p>
+      <p>© <span data-year></span> <span data-site-name></span></p>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/config.js?v=11"></script>
+<script src="assets/store.js?v=11"></script>
+<script src="assets/common.js?v=11"></script>
+<script src="assets/player.js?v=11"></script>
+</body>
+</html>

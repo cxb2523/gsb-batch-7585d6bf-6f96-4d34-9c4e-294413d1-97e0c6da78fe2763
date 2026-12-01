@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+
+# 播放页是功能页（同一个模拟器界面 + 参数），不参与收录，避免和游戏介绍页重复
+Disallow: /play
+# 游戏文件与模拟器运行时不需要被爬，省下抓取额度
+Disallow: /roms/
+Disallow: /data/
+
+Sitemap: https://gba.suilang.cc/sitemap.xml

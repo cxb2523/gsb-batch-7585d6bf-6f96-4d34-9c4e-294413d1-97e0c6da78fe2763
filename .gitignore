@@ -1,0 +1,16 @@
+# 本仓库只放站点代码：游戏本体、存档、模拟器内核、本地笔记都不进来
+roms/*.gba
+roms/*.gba.gz
+roms/*.agb
+saves/
+data/
+tools/
+预览图/
+credits.txt
+wrangler.local.jsonc
+
+# 系统 / 工具产生的垃圾
+.DS_Store
+.wrangler/
+node_modules/
+__pycache__/

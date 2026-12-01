@@ -1,0 +1,11 @@
+# Cloudflare 跳转规则
+#
+# ⚠️ 不要写 “/play  →  /play.html” 这类规则！
+# Cloudflare 默认会把 /xxx.html 归一成 /xxx（浏览器地址栏里的后缀会被去掉），
+# 两边互相指就会无限来回跳，表现为「重定向次数过多」打不开页面。
+# 无后缀地址（/play、/pages/about、/games/xxx）Cloudflare 会自动对应到对应的 .html 文件，不用手写规则。
+
+/rom     /   301
+
+# Google 站长的验证文件：让带 .html 的地址原样返回，不跳转
+/googleef1b009ccd9061fd.html  /googleef1b009ccd9061fd  200

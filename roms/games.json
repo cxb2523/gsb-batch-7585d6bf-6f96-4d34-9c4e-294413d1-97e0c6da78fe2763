@@ -1,0 +1,207 @@
+{
+  "games": [
+    {
+      "slug": "ultimate-emerald-5",
+      "title": "究极绿宝石 V-5",
+      "short": "究绿5",
+      "desc": "国人自制的大型绿宝石改版，覆盖地图、精灵、剧情与系统的大幅重制，支持 MEGA 进化与自定义难度。社区通称「究绿」，是目前中文圈最活跃的改版之一。",
+      "tags": [
+        "绿宝石改版",
+        "MEGA进化",
+        "高难度",
+        "中文"
+      ],
+      "rom": "roms/ultimate-emerald-5.gba.gz",
+      "size": 33554432,
+      "cover": "shots/ultimate-emerald-5-1.png",
+      "shots": [
+        "shots/ultimate-emerald-5-1.png",
+        "shots/ultimate-emerald-5-2.png",
+        "shots/ultimate-emerald-5-3.png",
+        "shots/ultimate-emerald-5-4.png"
+      ],
+      "saves": [
+        {
+          "label": "主线存档",
+          "file": "saves/ultimate-emerald-5.sav",
+          "size": 131088
+        },
+        {
+          "label": "火系开局存档",
+          "file": "saves/ultimate-emerald-5-fire.sav",
+          "size": 131088
+        }
+      ],
+      "cheats": [
+        [
+          "(无标题)",
+          "02025E9A 0286"
+        ],
+        [
+          "(无标题)",
+          "0202450E 0286"
+        ],
+        [
+          "(未命名)",
+          "0202450A 0002\n0202450A 0001"
+        ],
+        [
+          "(无标题)",
+          "0202450A 0001"
+        ],
+        [
+          "(未命名)",
+          "02025E9A 03E70001"
+        ],
+        [
+          "(未命名)",
+          "82025E98 0286\n82025E9A 0063\n82025E9C 02E5\n82025E9E 0063"
+        ],
+        [
+          "(未命名)",
+          "82024534 FFFF\n82024536 3FFF"
+        ],
+        [
+          "(未命名)",
+          "0202450F 0104"
+        ],
+        [
+          "(无标题)",
+          "82025E98 02EA"
+        ],
+        [
+          "(未命名)",
+          "82025E98 009A\n82025E9A 0063\n82025E98 006F\n82025E9A 0063"
+        ],
+        [
+          "(未命名)",
+          "82025E98 006F\n82025E9A 0063\n82025E98 0061\n82025E98 0065\n82025E98 0060\n82025E98 00B7\n82025E98 019C\n82025E98 0044\n82025E98 0146\n82025E98 028B\n82025E98 026E"
+        ],
+        [
+          "(无标题)",
+          "E415AEA7 A6753C03"
+        ]
+      ]
+    },
+    {
+      "slug": "dark-phantom-50ex-bw",
+      "title": "漆黑的魅影 5.0EX 无尽混沌 · BW",
+      "short": "漆黑BW",
+      "desc": "经典中文改版「漆黑的魅影」的 5.0EX 无尽混沌版本，BW 分支。以剧情扩充与战斗流畅度著称，是很多人的童年启蒙改版。",
+      "tags": [
+        "绿宝石改版",
+        "经典",
+        "中文"
+      ],
+      "rom": "roms/dark-phantom-50ex-bw.gba.gz",
+      "size": 33554188,
+      "cover": "shots/dark-phantom-50ex-bw-1.png",
+      "shots": [
+        "shots/dark-phantom-50ex-bw-1.png",
+        "shots/dark-phantom-50ex-bw-2.png",
+        "shots/dark-phantom-50ex-bw-3.png",
+        "shots/dark-phantom-50ex-bw-4.png"
+      ],
+      "saves": [
+        {
+          "label": "进度存档",
+          "file": "saves/dark-phantom-50ex-bw.sav",
+          "size": 131088
+        }
+      ],
+      "cheats": [
+        [
+          "(未命名)",
+          "02024A6E DA\n02026D82 63\n02026D83 08\n02026E28 02\n02026E29 03"
+        ],
+        [
+          "(未命名)",
+          "8C3951ED 96C78B6A\n83007ECA 0030\n83007ECA 00D0\n83007ECA 00A0"
+        ]
+      ]
+    },
+    {
+      "slug": "dark-phantom-50ex-dp",
+      "title": "漆黑的魅影 5.0EX 无尽混沌 · DP",
+      "short": "漆黑DP",
+      "desc": "同上的 DP 分支版本，御三家与部分精灵分布不同，适合二周目换口味。",
+      "tags": [
+        "绿宝石改版",
+        "经典",
+        "中文"
+      ],
+      "rom": "roms/dark-phantom-50ex-dp.gba.gz",
+      "size": 33554188,
+      "cover": "shots/dark-phantom-50ex-dp-1.png",
+      "shots": [
+        "shots/dark-phantom-50ex-dp-1.png",
+        "shots/dark-phantom-50ex-dp-2.png",
+        "shots/dark-phantom-50ex-dp-3.png"
+      ],
+      "saves": [
+        {
+          "label": "进度存档",
+          "file": "saves/dark-phantom-50ex-dp.sav",
+          "size": 131072
+        }
+      ],
+      "cheats": []
+    },
+    {
+      "slug": "pokemon-unbound-211-cn",
+      "title": "宝可梦解放 v2.1.1 汉化修订版",
+      "short": "解放",
+      "desc": "海外知名大型改版 Pokemon Unbound 的汉化修订版，拥有独立地区、原创剧情、任务系统与可选难度，内容量接近一部正作。",
+      "tags": [
+        "原创剧情",
+        "任务系统",
+        "汉化"
+      ],
+      "rom": "roms/pokemon-unbound-211-cn.gba.gz",
+      "size": 33554432,
+      "cover": "shots/pokemon-unbound-211-cn-1.png",
+      "shots": [
+        "shots/pokemon-unbound-211-cn-1.png",
+        "shots/pokemon-unbound-211-cn-2.png",
+        "shots/pokemon-unbound-211-cn-3.png",
+        "shots/pokemon-unbound-211-cn-4.png"
+      ],
+      "saves": [
+        {
+          "label": "进度存档",
+          "file": "saves/pokemon-unbound-211-cn.sav",
+          "size": 131088
+        }
+      ],
+      "cheats": []
+    },
+    {
+      "slug": "rocket-edition-cn",
+      "title": "西班牙火箭队 一至五周目（汉化版）",
+      "short": "火箭队",
+      "desc": "以火箭队成员视角展开的改版，一周目到五周目剧情连贯，由「兔砸博士」完成汉化。",
+      "tags": [
+        "反派视角",
+        "多周目",
+        "汉化"
+      ],
+      "rom": "roms/rocket-edition-cn.gba.gz",
+      "size": 33554432,
+      "cover": "shots/rocket-edition-cn-1.png",
+      "shots": [
+        "shots/rocket-edition-cn-1.png",
+        "shots/rocket-edition-cn-2.png",
+        "shots/rocket-edition-cn-3.png",
+        "shots/rocket-edition-cn-4.png"
+      ],
+      "saves": [
+        {
+          "label": "进度存档",
+          "file": "saves/rocket-edition-cn.sav",
+          "size": 131088
+        }
+      ],
+      "cheats": []
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="GBA 在线玩">
+  <rect width="32" height="32" rx="8" fill="#3ddc84"/>
+  <g fill="#141b23">
+    <rect x="6" y="9.7" width="20" height="8.6" rx="4.3"/>
+    <circle cx="9.6" cy="17.9" r="4.4"/>
+    <circle cx="22.4" cy="17.9" r="4.4"/>
+  </g>
+  <path fill="#3ddc84" d="M10.4 12.7h1.7v1.6h1.6v1.7h-1.6v1.6h-1.7v-1.6H8.8v-1.7h1.6z"/>
+  <circle cx="20.6" cy="14.4" r="1.55" fill="#3ddc84"/>
+  <circle cx="22.7" cy="16.5" r="1.55" fill="#3ddc84"/>
+</svg>

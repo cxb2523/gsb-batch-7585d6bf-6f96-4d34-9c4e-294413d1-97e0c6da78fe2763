@@ -1,0 +1,26 @@
+# ---------- 模拟器内核：永久缓存 ----------
+/data/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# 只缓存 5 分钟：这几支文件加起来才 80KB，但一旦浏览器留着旧版、而 games.json 已经更新，
+# 就会出现「新旧对不上」导致游戏起不来。想长期缓存请配合 HTML 里的 ?v=N 版本号使用。
+/assets/*
+  Cache-Control: public, max-age=300
+
+/shots/*
+  Cache-Control: public, max-age=604800
+
+# 清单文件不缓存，方便随时更新游戏列表
+/roms/games.json
+  Cache-Control: no-cache
+
+# ---------- 安全响应头 ----------
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(), microphone=(), camera=()
+  X-Frame-Options: SAMEORIGIN
+
+# ROM 不参与索引，减少被搜索引擎抓到的机会
+/roms/*
+  X-Robots-Tag: noindex
