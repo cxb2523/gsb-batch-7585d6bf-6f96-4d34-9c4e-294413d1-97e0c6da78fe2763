@@ -17,6 +17,7 @@ import {
 } from './types';
 import { getAudioInfoFromElement, createQueueSnapshot } from './utils';
 import { setupProgressTracking, cleanupProgressTracking } from './events';
+import { createChannel } from './cleanup';
 
 /**
  * Gets the current list of whitelisted channel properties
@@ -251,18 +252,7 @@ export const onAudioProgress = (channelNumber: number, callback: ProgressCallbac
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -329,18 +319,7 @@ export const onQueueChange = (channelNumber: number, callback: QueueChangeCallba
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -384,18 +363,7 @@ export const onAudioStart = (channelNumber: number, callback: AudioStartCallback
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -425,18 +393,7 @@ export const onAudioComplete = (channelNumber: number, callback: AudioCompleteCa
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -464,18 +421,7 @@ export const onAudioPause = (channelNumber: number, callback: AudioPauseCallback
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -503,18 +449,7 @@ export const onAudioResume = (channelNumber: number, callback: AudioResumeCallba
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];

@@ -13,6 +13,7 @@ import {
 } from './types';
 import { audioChannels } from './info';
 import { extractFileName } from './utils';
+import { releaseAudioElement, resetChannelPlaybackState, createChannel } from './cleanup';
 
 let globalRetryConfig: RetryConfig = {
   baseDelay: 1000,
@@ -60,18 +61,7 @@ export const onAudioError = (channelNumber: number = 0, callback: AudioErrorCall
 
   // Ensure channel exists (now safe because we validated the limit above)
   while (audioChannels.length <= channelNumber) {
-    audioChannels.push({
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    });
+    audioChannels.push(createChannel());
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -415,16 +405,25 @@ export const handleAudioError = async (
   } else {
     // Max retries reached or retry disabled
     if (retryConfig.skipOnFailure || globalErrorRecovery.fallbackToNextTrack) {
+      // Release the failed element through the shared resource pipeline before it
+      // leaves the queue (progress tracking, listeners and Web Audio nodes)
+      releaseAudioElement(audio, channelNumber);
       // Skip to next track in queue
       channel.queue.shift();
+
+      // Reset any ducking/fade transition state before continuing playback
+      resetChannelPlaybackState(channelNumber);
 
       // Import and use playAudioQueue to continue with next track
       const { playAudioQueue } = await import('./core');
       // eslint-disable-next-line no-console
       playAudioQueue(channelNumber).catch(console.error);
     } else if (!globalErrorRecovery.preserveQueueOnError) {
-      // Clear the entire queue on failure
+      // Clear the entire queue on failure, releasing every element's resources
+      const failedQueue: HTMLAudioElement[] = [...channel.queue];
+      failedQueue.forEach((queuedAudio) => releaseAudioElement(queuedAudio, channelNumber));
       channel.queue = [];
+      resetChannelPlaybackState(channelNumber);
     }
   }
 };

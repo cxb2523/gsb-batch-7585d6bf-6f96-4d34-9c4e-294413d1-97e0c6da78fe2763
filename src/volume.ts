@@ -12,6 +12,7 @@ import {
   MAX_CHANNELS
 } from './types';
 import { audioChannels } from './info';
+import { createChannel, ensureChannel } from './cleanup';
 import {
   shouldUseWebAudio,
   getAudioContext,
@@ -229,18 +230,7 @@ export const setChannelVolume = async (
   }
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: clampedVolume
-    };
+    audioChannels[channelNumber] = createChannel(clampedVolume);
     return;
   }
 
@@ -386,20 +376,9 @@ export const setVolumeDucking = (config: VolumeConfig): void => {
   // Store the configuration globally
   globalVolumeConfig = config;
 
-  // Ensure we have enough channels for the priority channel
-  while (audioChannels.length <= priorityChannel) {
-    audioChannels.push({
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    });
+  // Ensure we have enough channels for the priority channel (hole-aware)
+  for (let i = 0; i <= priorityChannel; i++) {
+    ensureChannel(i);
   }
 };
 

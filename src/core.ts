@@ -9,18 +9,23 @@ import {
   emitQueueChange,
   emitAudioStart,
   emitAudioComplete,
-  setupProgressTracking,
-  cleanupProgressTracking
+  setupProgressTracking
 } from './events';
 import {
   applyVolumeDucking,
-  cancelVolumeTransition,
-  cleanupWebAudioForAudio,
   getGlobalVolume,
   initializeWebAudioForAudio,
   restoreVolumeLevels
 } from './volume';
 import { setupAudioErrorHandling, handleAudioError } from './errors';
+import {
+  createChannel,
+  ensureChannel,
+  registerAudioListener,
+  releaseAllChannelAudio,
+  releaseAudioElement,
+  resetChannelPlaybackState
+} from './cleanup';
 
 /**
  * Global queue configuration
@@ -154,21 +159,10 @@ export const setChannelQueueLimit = (channelNumber: number, maxSize?: number): v
 
   // Ensure channel exists (now safe because we validated the limit above)
   while (audioChannels.length <= channelNumber) {
-    audioChannels.push({
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    });
+    audioChannels.push(createChannel());
   }
 
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+  const channel: ExtendedAudioQueueChannel = ensureChannel(channelNumber);
   channel.maxQueueSize = maxSize;
 };
 
@@ -210,7 +204,7 @@ const checkQueueLimit = (
     // Remove oldest item (but not currently playing)
     if (channel.queue.length > 1) {
       const removedAudio = channel.queue.splice(1, 1)[0];
-      cleanupProgressTracking(removedAudio, channelNumber, audioChannels);
+      releaseAudioElement(removedAudio, channelNumber);
 
       if (globalQueueConfig.showQueueWarnings) {
         // eslint-disable-next-line no-console
@@ -260,23 +254,9 @@ export const queueAudio = async (
     );
   }
 
-  // Ensure the channel exists
-  while (audioChannels.length <= channelNumber) {
-    audioChannels.push({
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    });
-  }
-
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+  // Ensure the channel exists. ensureChannel also recreates a clean channel when the
+  // slot holds a sparse-array hole left by a previous destroyChannel() call.
+  const channel: ExtendedAudioQueueChannel = ensureChannel(channelNumber);
 
   // Check queue size limits before creating audio element
   if (!checkQueueLimit(channel, channelNumber, options?.maxQueueSize)) {
@@ -448,12 +428,13 @@ export const playAudioQueue = async (channelNumber: number): Promise<void> => {
           await handleAudioError(currentAudio, channelNumber, currentAudio.src, error as Error);
         }
       } else {
-        // For non-looping audio, remove from queue and play next
-        currentAudio.pause();
-        cleanupProgressTracking(currentAudio, channelNumber, audioChannels);
-        cleanupWebAudioForAudio(currentAudio, channelNumber);
+        // For non-looping audio, remove from queue and play next.
+        // Run the same full resource release flow as every other element-removal path.
+        releaseAudioElement(currentAudio, channelNumber);
         channel.queue.shift();
-        channel.isPaused = false; // Reset pause state
+
+        // Reset ducking/fade transition state and restore the unducked baseline
+        resetChannelPlaybackState(channelNumber);
 
         // Restore volume levels AFTER removing audio from queue
         await restoreVolumeLevels(channelNumber);
@@ -465,10 +446,11 @@ export const playAudioQueue = async (channelNumber: number): Promise<void> => {
       }
     };
 
-    // Add event listeners
-    currentAudio.addEventListener('loadedmetadata', handleLoadedMetadata);
-    currentAudio.addEventListener('play', handlePlay);
-    currentAudio.addEventListener('ended', handleEnded);
+    // Add event listeners through the registry so they are removed together with the
+    // element's other resources when it leaves the queue (prevents stale re-fires).
+    registerAudioListener(currentAudio, 'loadedmetadata', handleLoadedMetadata);
+    registerAudioListener(currentAudio, 'play', handlePlay);
+    registerAudioListener(currentAudio, 'ended', handleEnded);
 
     // Check if metadata is already loaded (in case it loads before we add the listener)
     if (currentAudio.readyState >= 1) {
@@ -511,15 +493,23 @@ export const stopCurrentAudioInChannel = async (channelNumber: number = 0): Prom
       audioChannels
     );
 
-    currentAudio.pause();
-    cleanupProgressTracking(currentAudio, channelNumber, audioChannels);
+    // Full resource release for the removed element (pause, progress tracking,
+    // registered listeners and Web Audio nodes) before it leaves the queue
+    releaseAudioElement(currentAudio, channelNumber);
     channel.queue.shift();
-    channel.isPaused = false; // Reset pause state
+
+    // Reset ducking/fade transition state back to the unducked baseline
+    resetChannelPlaybackState(channelNumber);
 
     // Restore volume levels AFTER removing from queue (so queue.length check works correctly)
     await restoreVolumeLevels(channelNumber);
 
     emitQueueChange(channelNumber, audioChannels);
+
+    // The channel may have been destroyed while the volume restore was awaiting
+    if (!audioChannels[channelNumber]) {
+      return;
+    }
 
     // Start next audio immediately if there's more in queue
     if (channel.queue.length > 0) {
@@ -527,6 +517,56 @@ export const stopCurrentAudioInChannel = async (channelNumber: number = 0): Prom
       playAudioQueue(channelNumber).catch(console.error);
     }
   }
+};
+
+/**
+ * Stops all audio in a specific channel and clears the entire queue.
+ *
+ * The internal implementation runs without taking the channel lock so that
+ * destroyChannel() can invoke it while already holding the lock; the public function
+ * wraps it in lock protection for external callers.
+ * @param channelNumber - The channel number to clear
+ * @internal
+ */
+const stopAllAudioInChannelInternal = async (channelNumber: number): Promise<void> => {
+  const channel: ExtendedAudioQueueChannel | undefined = audioChannels[channelNumber];
+  if (!channel) {
+    return;
+  }
+
+  if (channel.queue.length > 0) {
+    const currentAudio: HTMLAudioElement = channel.queue[0];
+
+    emitAudioComplete(
+      channelNumber,
+      {
+        channelNumber,
+        fileName: extractFileName(currentAudio.src),
+        remainingInQueue: 0, // Will be 0 since we're clearing the queue
+        src: currentAudio.src
+      },
+      audioChannels
+    );
+  }
+
+  // Release EVERY element in the queue (current plus waiting items) through the same
+  // resource pipeline: pause, progress tracking, registered listeners and Web Audio.
+  releaseAllChannelAudio(channel, channelNumber);
+  channel.queue = [];
+
+  // Cancel transitions and restore the channel to its unducked baseline volume
+  resetChannelPlaybackState(channelNumber);
+
+  // Restore volume levels now that the queue is empty (restores ducked background
+  // channels when this was the priority channel)
+  await restoreVolumeLevels(channelNumber);
+
+  // A concurrent destroyChannel() may have removed the channel while restore awaited
+  if (!audioChannels[channelNumber]) {
+    return;
+  }
+
+  emitQueueChange(channelNumber, audioChannels);
 };
 
 /**
@@ -540,37 +580,7 @@ export const stopCurrentAudioInChannel = async (channelNumber: number = 0): Prom
  */
 export const stopAllAudioInChannel = async (channelNumber: number = 0): Promise<void> => {
   return withChannelLock(channelNumber, 'stopAllAudioInChannel', async () => {
-    const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
-    if (channel) {
-      if (channel.queue.length > 0) {
-        const currentAudio: HTMLAudioElement = channel.queue[0];
-
-        emitAudioComplete(
-          channelNumber,
-          {
-            channelNumber,
-            fileName: extractFileName(currentAudio.src),
-            remainingInQueue: 0, // Will be 0 since we're clearing the queue
-            src: currentAudio.src
-          },
-          audioChannels
-        );
-
-        // Restore volume levels when stopping
-        await restoreVolumeLevels(channelNumber);
-
-        currentAudio.pause();
-        cleanupProgressTracking(currentAudio, channelNumber, audioChannels);
-      }
-      // Clean up all progress tracking for this channel
-      channel.queue.forEach((audio) =>
-        cleanupProgressTracking(audio, channelNumber, audioChannels)
-      );
-      channel.queue = [];
-      channel.isPaused = false; // Reset pause state
-
-      emitQueueChange(channelNumber, audioChannels);
-    }
+    await stopAllAudioInChannelInternal(channelNumber);
   });
 };
 
@@ -599,72 +609,85 @@ export const stopAllAudio = async (): Promise<void> => {
  * ```
  */
 export const destroyChannel = async (channelNumber: number = 0): Promise<void> => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+  const channel: ExtendedAudioQueueChannel | undefined = audioChannels[channelNumber];
   if (!channel) return;
 
-  // Comprehensive cleanup of all audio elements in the queue
-  if (channel.queue && channel.queue.length > 0) {
-    channel.queue.forEach((audio: HTMLAudioElement) => {
-      // Properly clean up each audio element
-      const cleanAudio = audio;
-      cleanAudio.pause();
-      cleanAudio.currentTime = 0;
+  // Serialize against concurrent stop/destroy operations on the same channel
+  return withChannelLock(channelNumber, 'destroyChannel', async () => {
+    // Re-check inside the lock: a concurrent destroy may already have removed it
+    const lockedChannel: ExtendedAudioQueueChannel | undefined = audioChannels[channelNumber];
+    if (!lockedChannel) return;
 
-      // Remove all event listeners if possible
-      if (cleanAudio.parentNode) {
-        cleanAudio.parentNode.removeChild(cleanAudio);
+    // Stop and clear the queue via the SAME resource release pipeline used by the
+    // stop APIs (per-element pause, progress tracking, listeners and Web Audio nodes,
+    // plus ducking/fade state reset and volume restoration)
+    await stopAllAudioInChannelInternal(channelNumber);
+
+    // The internal stop never recreates a channel, but guard against concurrent work
+    if (!audioChannels[channelNumber]) {
+      return;
+    }
+
+    // Defensive release of any element still referenced and hardening of the elements
+    // themselves so a stray reference can never emit or load again
+    lockedChannel.queue.forEach((audio: HTMLAudioElement) => {
+      releaseAudioElement(audio, channelNumber);
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // Ignore read-only media state in some environments
       }
 
-      // Clean up audio attributes
-      cleanAudio.removeAttribute('src');
+      if (audio.parentNode) {
+        audio.parentNode.removeChild(audio);
+      }
 
-      // Reset audio element state
-      if (cleanAudio.src) {
-        // Copy essential properties
-        cleanAudio.src = '';
+      audio.removeAttribute('src');
+      if (audio.src) {
+        audio.src = '';
         try {
-          cleanAudio.load();
+          audio.load();
         } catch {
           // Ignore load errors in tests (jsdom limitation)
         }
       }
     });
-  }
+    lockedChannel.queue = [];
 
-  // Stop all audio in the channel (this handles additional cleanup)
-  await stopAllAudioInChannel(channelNumber);
+    // Clear all callback sets completely
+    const callbackProperties = [
+      'audioCompleteCallbacks',
+      'audioErrorCallbacks',
+      'audioPauseCallbacks',
+      'audioResumeCallbacks',
+      'audioStartCallbacks',
+      'queueChangeCallbacks',
+      'progressCallbacks'
+    ] as const;
 
-  // Cancel any active volume transitions
-  cancelVolumeTransition(channelNumber);
+    callbackProperties.forEach((prop) => {
+      if (lockedChannel[prop]) {
+        lockedChannel[prop].clear();
+      }
+    });
 
-  // Clear all callback sets completely
-  const callbackProperties = [
-    'audioCompleteCallbacks',
-    'audioErrorCallbacks',
-    'audioPauseCallbacks',
-    'audioResumeCallbacks',
-    'audioStartCallbacks',
-    'queueChangeCallbacks',
-    'progressCallbacks'
-  ] as const;
+    // Remove optional channel configuration so no stale state survives
+    delete lockedChannel.fadeState;
+    delete lockedChannel.retryConfig;
+    delete lockedChannel.maxQueueSize;
+    delete lockedChannel.webAudioContext;
+    delete lockedChannel.webAudioNodes;
 
-  callbackProperties.forEach((prop) => {
-    if (channel[prop]) {
-      channel[prop].clear();
-    }
+    // Reset required properties to a clean, unducked baseline
+    lockedChannel.isPaused = false;
+    lockedChannel.isLocked = false;
+    lockedChannel.volume = 1.0;
+    lockedChannel.queue = [];
+
+    // Remove the channel completely. The slot becomes a sparse-array hole; a later
+    // queueAudio() to the same number recreates a clean channel via ensureChannel().
+    delete audioChannels[channelNumber];
   });
-
-  // Remove optional channel configuration
-  delete channel.fadeState;
-  delete channel.retryConfig;
-
-  // Reset required properties to clean state
-  channel.isPaused = false;
-  channel.volume = 1.0;
-  channel.queue = [];
-
-  // Remove the channel completely
-  delete audioChannels[channelNumber];
 };
 
 /**
@@ -678,10 +701,12 @@ export const destroyChannel = async (channelNumber: number = 0): Promise<void> =
 export const destroyAllChannels = async (): Promise<void> => {
   const destroyPromises: Promise<void>[] = [];
 
-  // Collect indices of existing channels
+  // Snapshot the indices of channels that currently exist. destroyChannel() is
+  // idempotent and safe under concurrency, so channels removed mid-flight are skipped
+  // and no destroyed channel is ever recreated by the destruction process.
   const channelIndices: number[] = [];
-  audioChannels.forEach((_channel: ExtendedAudioQueueChannel, index: number) => {
-    if (audioChannels[index]) {
+  audioChannels.forEach((channel: ExtendedAudioQueueChannel | undefined, index: number) => {
+    if (channel) {
       channelIndices.push(index);
     }
   });
@@ -693,6 +718,6 @@ export const destroyAllChannels = async (): Promise<void> => {
 
   await Promise.all(destroyPromises);
 
-  // Clear the entire array
+  // Clear the entire array, including any sparse holes left behind
   audioChannels.length = 0;
 };
