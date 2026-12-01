@@ -25,3 +25,5 @@ for(var i = 0; i < n; i++){
 };
 
 encoder.finish();
+// resolves when the GIF file is fully written
+encoder.catch(function(error){ console.error(error); process.exitCode = 1; });

@@ -15,4 +15,5 @@ clumsy.axis('x', -2.5, 2.5, 0.5);
 
 clumsy.fillTextAtCenter('Arrow', canvas.width/2, 50);
 
-helpers.saveAsPng(clumsy);
+helpers.saveAsPng(clumsy) // resolves when the PNG is fully written
+    .catch(function(error){ console.error(error); process.exitCode = 1; });

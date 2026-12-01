@@ -34,4 +34,5 @@ clumsy.fillTextAtCenter('Sine vs Cosine', canvas.width/2, 50);
 clumsy.fillText("x(t)", 110, 110);
 clumsy.fillText("t", 690, 330);
 
-helpers.saveAsPng(clumsy);
+helpers.saveAsPng(clumsy) // resolves when the PNG is fully written
+    .catch(function(error){ console.error(error); process.exitCode = 1; });

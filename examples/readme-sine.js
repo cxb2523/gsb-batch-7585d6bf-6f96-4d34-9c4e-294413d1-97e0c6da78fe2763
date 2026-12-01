@@ -15,4 +15,5 @@ clumsy.lineWidth(2);
 clumsy.color('red');
 clumsy.draw(sine);
 
-helpers.saveAsPng(clumsy); // save as png of same name
+helpers.saveAsPng(clumsy) // resolves when the PNG is fully written
+    .catch(function(error){ console.error(error); process.exitCode = 1; });

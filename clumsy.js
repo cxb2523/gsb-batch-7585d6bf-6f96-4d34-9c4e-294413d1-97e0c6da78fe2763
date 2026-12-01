@@ -142,15 +142,32 @@ function Clumsy(canvas){
     }
 
     self.overdraw = function(line){
+        // The erasing pass and the visible pass must use exactly the same
+        // jitter.  Saving and restoring the whole generator state (both m_w
+        // and m_z) keeps that guarantee even when the caller has already
+        // consumed part of the random stream.
+        //
+        // The state is also restored on the way out, so overdraw never
+        // perturbs the jitter sequence seen by later drawing: repeating the
+        // same overdraw call produces the same geometry.
+        var state = self.saveRandom();
+
         self.ctx.save();
-        var seed = self.seed();
-        self.ctx.strokeStyle = self.background_;
-        self.ctx.lineWidth *= 3;
-        self.seed(seed);
-        self.draw(line);
-        self.ctx.restore();
-        self.seed(seed);
-        self.draw(line);
+        try {
+            self.ctx.strokeStyle = self.background_;
+            self.ctx.lineWidth *= 3;
+            self.restoreRandom(state);
+            self.draw(line);
+        } finally {
+            self.ctx.restore();
+            self.restoreRandom(state);
+        }
+
+        try {
+            self.draw(line);
+        } finally {
+            self.restoreRandom(state);
+        }
     }
 
     self.tabulate = function(start, end, step, cb){
@@ -193,7 +210,6 @@ function Clumsy(canvas){
             }
 
             ctx.quadraticCurveTo(replottedLine[i].x, replottedLine[i].y, replottedLine[i+1].x,replottedLine[i+1].y);
-                    var last = {x: replottedLine[i+1].x, y:replottedLine[i+1].y};
             last = replottedLine[i+1];
         }else{
             ctx.lineTo(replottedLine[1].x, replottedLine[1].y);
@@ -222,14 +238,22 @@ function Clumsy(canvas){
                 point.normal);
         }
 
-        if(replottedLine.length >= 2){
-            var l = replottedLine.length - 1;
-            var p0 = replottedLine[l-1];
-            var p1 = replottedLine[l];
+        // Compute the end direction from the un-jittered geometry.  The
+        // replotted points carry random offsets, so deriving the direction
+        // from them would make a two-point axis (or any short axis) point in
+        // a random direction.  Using the rescaled source points keeps the
+        // direction stable and exact for axis lines.
+        if(rescaledLine.length >= 2){
+            var l = rescaledLine.length - 1;
+            var p0 = rescaledLine[l-1];
+            var p1 = rescaledLine[l];
 
             var dir = { x: p1.x - p0.x, y: p1.y - p0.y};
             var dir_length = Math.sqrt(dir.x*dir.x+dir.y*dir.y);
-            last.direction = {x: dir.x / dir_length, y: dir.y / dir_length};
+
+            if(dir_length > 0){
+                last.direction = {x: dir.x / dir_length, y: dir.y / dir_length};
+            }
         };
 
 
@@ -379,7 +403,7 @@ function Clumsy(canvas){
             return parseInt(t) + '.' + parseInt(Math.abs(t*10) % 10)
         };
 
-        if(isSet(opts.step)){
+        if(isSet(opts.step) && isNumber(opts.step) && opts.step > 0){
             for(var t=limits[0]; t <= limits[1]; t += opts.step){
                 if(hide_zero && t === 0){
                     continue;
@@ -396,15 +420,19 @@ function Clumsy(canvas){
             };
         }
 
-        if(t0 != limits[0]) line.unshift({
-            x: zero.x + dir.x*t0,
-            y: zero.y + dir.y*t0
-        });
+        function samePoint(a, b){
+            return a && b && Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9;
+        }
 
-        if(t1 != limits[0]) line.push({
-            x: zero.x + dir.x*t1,
-            y: zero.y + dir.y*t1
-        });
+        var startPoint = {x: zero.x + dir.x*t0, y: zero.y + dir.y*t0};
+        var endPoint = {x: zero.x + dir.x*t1, y: zero.y + dir.y*t1};
+
+        // Add the two ends of the axis, but never duplicate a point that the
+        // tick loop already produced.  Duplicated ends would give draw() a
+        // zero-length final segment and therefore a meaningless direction.
+        if(!samePoint(startPoint, line[0])) line.unshift(startPoint);
+
+        if(!samePoint(endPoint, line[line.length - 1])) line.push(endPoint);
 
         var point = self.draw(line);
         self.drawArrow(point, point.direction);
@@ -467,6 +495,38 @@ function Clumsy(canvas){
         }
         m_w = i;
         m_z = 987654321;
+    }
+
+    // Returns an opaque snapshot of the whole generator state.  Callers may
+    // hold on to it and restore it later, including from nested scopes:
+    // every save is a plain object, so several snapshots can be kept at the
+    // same time without interfering with each other.
+    self.saveRandom = function(){
+        return {w: m_w, z: m_z};
+    }
+
+    // Restores a snapshot produced by saveRandom().  Returns the snapshot so
+    // it can be re-used for another restore (overdraw relies on this).
+    self.restoreRandom = function(state){
+        if(!state) {
+            throw new Error('Random state is required. Use saveRandom() to get one.');
+        }
+        m_w = state.w;
+        m_z = state.z;
+        return state;
+    }
+
+    // Runs a function with the generator state saved before it and restored
+    // afterwards.  The restore also happens when the function throws, so a
+    // failed draw cannot leak a half-consumed jitter sequence.  Nested calls
+    // work because each one owns its own snapshot.
+    self.withRandom = function(fn){
+        var state = self.saveRandom();
+        try {
+            return fn();
+        } finally {
+            self.restoreRandom(state);
+        }
     }
 
     // Returns number between 0 (inclusive) and 1.0 (exclusive),

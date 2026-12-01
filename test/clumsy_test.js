@@ -421,4 +421,117 @@ describe('Clumsy', function() {
             ]
         );
     });
+
+    it('draws a scaled axis with tick labels and a stable direction', function() {
+        const canvas = createCanvas(800, 600);
+        const clumsy = new Clumsy(canvas);
+        clumsy.padding(50);
+        clumsy.range(0, 10, -1, 1);
+        clumsy.step(1000);
+        clumsy.radius(6);
+
+        clumsy.axis('x', 0, 10, { step: 1 });
+
+        const labels = canvas.ctx.calls
+            .filter((call) => call[0] === 'fillText')
+            .map((call) => call[1]);
+        assert.deepEqual(labels, ['1.0', '2.0', '3.0', '4.0', '5.0', '6.0', '7.0', '8.0', '9.0']);
+
+        // The arrow must point along the axis even though replot jitters the
+        // points and the axis starts with a two-point tick chain.
+        const direction = clumsy.draw([{ x: 0, y: 0 }, { x: 10, y: 0 }]).direction;
+        assert.deepEqual(direction, { x: 1, y: 0 });
+    });
+
+    it('keeps tick metadata through rescale and replot', function() {
+        const clumsy = createClumsy();
+        clumsy.radius(0);
+        clumsy.step(1000);
+        const line = [
+            { x: 0, y: 0 },
+            { x: 1, y: 0, mark: 'a', normal: { x: 0, y: 1 }, tick_size: 7 },
+            { x: 2, y: 0 }
+        ];
+
+        const rescaled = clumsy.rescale(line);
+        assert.deepEqual(rescaled[1], {
+            x: rescaled[1].x,
+            y: rescaled[1].y,
+            mark: 'a',
+            normal: { x: 0, y: 1 },
+            tick_size: 7
+        });
+
+        const replotted = clumsy.replot(rescaled);
+        const marked = replotted.find((point) => point.mark === 'a');
+        assert.ok(marked);
+        assert.deepEqual(marked.normal, { x: 0, y: 1 });
+        assert.equal(marked.tick_size, 7);
+    });
+
+    it('overdraws with the same jitter sequence twice', function() {
+        function trace(seed) {
+            const canvas = createCanvas(100, 100);
+            const clumsy = new Clumsy(canvas);
+            clumsy.padding(0);
+            clumsy.range(0, 100);
+            clumsy.step(1000);
+            clumsy.radius(6);
+            clumsy.seed(seed);
+            clumsy.overdraw([{ x: 0, y: 0 }, { x: 20, y: 5 }]);
+
+            return canvas.ctx.calls
+                .filter((call) => call[0] === 'moveTo' || call[0] === 'lineTo')
+                .map((call) => call.slice(1));
+        }
+
+        const segments = trace(7);
+        const half = segments.length / 2;
+        // The erase pass and the draw pass trace identical geometry.
+        assert.deepEqual(segments.slice(0, half), segments.slice(half));
+        // A different seed produces a different jitter.
+        assert.notDeepEqual(trace(7), trace(8));
+    });
+
+    it('saves and restores nested random state', function() {
+        const clumsy = createClumsy();
+        clumsy.seed(11);
+        clumsy.random();
+
+        const snapshot = clumsy.saveRandom();
+        clumsy.restoreRandom(snapshot);
+        const first = clumsy.random();
+        const second = clumsy.random();
+
+        clumsy.restoreRandom(snapshot);
+        assert.equal(clumsy.random(), first);
+        assert.equal(clumsy.random(), second);
+
+        clumsy.restoreRandom(snapshot);
+        clumsy.withRandom(() => {
+            clumsy.random();
+            clumsy.withRandom(() => clumsy.random());
+        });
+        // Both nested scopes restored the generator on the way out.
+        assert.equal(clumsy.random(), first);
+        assert.equal(clumsy.random(), second);
+
+        clumsy.restoreRandom(snapshot);
+        const before = clumsy.saveRandom();
+        assert.throws(() => clumsy.withRandom(() => { throw new Error('boom'); }));
+        assert.deepEqual(clumsy.saveRandom(), before);
+    });
+
+    it('does not throw on empty or single point curves', function() {
+        const clumsy = createClumsy();
+        assert.deepEqual(clumsy.draw([]), []);
+        assert.deepEqual(clumsy.draw([{ x: 0, y: 0 }]), []);
+        assert.doesNotThrow(() => clumsy.overdraw([]));
+        assert.doesNotThrow(() => clumsy.overdraw([{ x: 0, y: 0 }]));
+        // A zero step must not spin the tick loop forever.
+        assert.doesNotThrow(() => clumsy.axis('x', 0, 10, { step: 0 }));
+        // An axis whose ends coincide has no meaningful direction, but must
+        // still draw without throwing.
+        assert.doesNotThrow(() => clumsy.axis('x', 2, 2));
+    });
 });

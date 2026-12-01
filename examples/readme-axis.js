@@ -21,4 +21,5 @@ clumsy.draw(sine);
 
 clumsy.fillTextAtCenter('Sinus', clumsy.canvas.width/2, 50);
 
-helpers.saveAsPng(clumsy);
+helpers.saveAsPng(clumsy) // resolves when the PNG is fully written
+    .catch(function(error){ console.error(error); process.exitCode = 1; });

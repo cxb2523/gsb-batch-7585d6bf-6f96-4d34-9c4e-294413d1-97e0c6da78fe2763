@@ -37,6 +37,7 @@ npm install canvas gifencoder
     * [overdraw](#overdraw)
     * [padding](#padding)
     * [seed](#seed)
+    * [saveRandom / restoreRandom / withRandom](#random-state)
     * [range](#range)
     * [tabulate](#tabulate)
     * properties:
@@ -92,6 +93,14 @@ var sine = clumsy.tabulate(0, 2*Math.PI, 0.01, Math.sin);
 clumsy.draw(sine);
 
 helpers.saveAsPng(clumsy); // save as png of same name
+```
+
+`saveAsPng` returns a handle that is both the writable stream (as before) and
+a thenable. Await it to be sure the PNG was fully written; it rejects if the
+stream fails:
+
+```js
+await helpers.saveAsPng(clumsy, 'sine.png');
 ```
 
 The result:
@@ -240,6 +249,15 @@ for(var i = 0; i < n; i++){
 encoder.finish();
 ```
 
+`prepareEncoder` configures the encoder (repeat/delay/quality) before piping
+its read stream to the output file and returns the encoder with a thenable
+handle. Frames added with `addFrame` are written in call order; await the
+returned handle to know the GIF file is complete:
+
+```js
+await encoder;
+```
+
 The result:
 
 ![An animated hand-drawn spiral](https://raw.githubusercontent.com/kreshikhin/clumsy/main/examples/spiral.gif)
@@ -384,6 +402,29 @@ clumsy.seed(123456);
 var seed = clumsy.seed();
 ```
 
+<a name="random-state"></a>
+### saveRandom(), restoreRandom(state), withRandom(fn)
+
+Handles for the built-in pseudo random generator. Together they make jitter
+reproducible across repeated and nested drawing.
+
+```js
+// Snapshot and later restore the whole generator state
+var state = clumsy.saveRandom();
+clumsy.overdraw(curve);       // erases and redraws with the same jitter
+clumsy.restoreRandom(state);  // rewinds the generator
+
+// Run a callback with the state saved before it and restored afterwards,
+// even if the callback throws. Calls may be nested.
+clumsy.withRandom(function(){
+    clumsy.draw(curve);
+});
+```
+
+`overdraw(curve)` uses the same mechanism internally, so the erasing pass and
+the visible pass always trace identical geometry and the curve array you pass
+in is never modified.
+
 ### properties
 
 Properties with setters/getters:
@@ -415,6 +456,14 @@ npm test
 ```
 
 GitHub Actions runs the tests on Node.js 22, 24, and 26.
+
+## Changes in 1.3.0
+
+- Added `saveRandom()`, `restoreRandom(state)` and `withRandom(fn)` for nestable save/restore of the jitter sequence.
+- `overdraw` snapshots the full generator state, so the erasing and visible passes trace identical geometry.
+- `draw` computes its end direction from the un-jittered geometry, so two-point axes point along the axis.
+- `axis` no longer duplicates the endpoints it shares with the tick loop.
+- `helpers.saveAsPng` and `helpers.prepareEncoder` return thenable handles that settle when the stream finishes and reject on errors.
 
 ## Changes in 1.2.0
 
