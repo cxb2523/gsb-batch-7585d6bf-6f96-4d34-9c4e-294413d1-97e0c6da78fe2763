@@ -189,32 +189,87 @@ export class MMDAnimationManager {
     return this
   }
 
+  private startAudio() {
+    if (this.audio == null)
+      return
+
+    this.audioStarted = true
+    // Only claim ownership when the manager itself starts playback. An audio
+    // that was already playing before add() belongs to the caller and must
+    // never be stopped or restarted by this manager.
+    if (!this.audio.isPlaying) {
+      this.audio.play()
+      this.audioStartedByManager = true
+    }
+  }
+
+  private stopAudioIfStartedByManager() {
+    if (!this.audioStartedByManager || this.audio?.isPlaying !== true)
+      return
+
+    this.audio.stop()
+  }
+
   private updateAudio(delta: number) {
     if (this.audio == null)
       return
 
-    this.audioElapsed += delta
+    if (this.duration == null) {
+      // Without a global loop the audio keeps the original one-shot,
+      // delay-driven start and is never restarted.
+      this.audioElapsed += delta
 
-    if (this.duration != null) {
-      while (this.audioElapsed >= this.duration) {
-        this.audioElapsed -= this.duration
-        if (this.audio.isPlaying)
-          this.audio.stop()
-        this.audioStarted = false
-        this.audioStartedByManager = false
-      }
+      const audioEnd = this.audioDuration == null
+        ? Number.POSITIVE_INFINITY
+        : this.audioDelay + this.audioDuration
+
+      if (!this.audioStarted && this.audioElapsed >= this.audioDelay && this.audioElapsed <= audioEnd)
+        this.startAudio()
+
+      return
     }
 
-    const audioEnd = this.audioDuration == null
-      ? Number.POSITIVE_INFINITY
-      : this.audioDelay + this.audioDuration
+    const duration = this.duration
 
-    if (!this.audioStarted && this.audioElapsed >= this.audioDelay && this.audioElapsed <= audioEnd) {
-      this.audioStarted = true
-      if (!this.audio.isPlaying) {
-        this.audio.play()
-        this.audioStartedByManager = true
-      }
+    // `audioElapsed` holds the phase inside the current global cycle. Reducing
+    // the advanced clock modulo the loop duration keeps the audio phase aligned
+    // with the animation mixers even when a single delta crosses several
+    // boundaries (e.g. after the tab was backgrounded).
+    const advanced = this.audioElapsed + delta
+    const wraps = Number.isFinite(advanced) ? Math.floor(advanced / duration) : 0
+    const phase = Number.isFinite(advanced) ? advanced - wraps * duration : 0
+    this.audioElapsed = phase
+
+    // Every wrap returns the audio to its pre-delay state: playback from the
+    // previous cycle must not leak across the boundary, and the next cycle may
+    // only start once its delayTime phase is reached.
+    if (wraps > 0) {
+      this.stopAudioIfStartedByManager()
+      this.audioStarted = false
+      this.audioStartedByManager = false
+    }
+
+    // The playable window of one cycle is [delayTime, delayTime + buffer
+    // duration), clamped to the loop. When the buffer is shorter than the
+    // global duration the remainder is a silent tail that must never start
+    // the audio; when no buffer duration is known the whole cycle after the
+    // delay is considered playable.
+    const audioStart = this.audioDelay
+    const audioEnd = this.audioDuration == null
+      ? duration
+      : Math.min(this.audioDelay + this.audioDuration, duration)
+
+    if (phase >= audioStart && phase < audioEnd) {
+      if (!this.audioStarted)
+        this.startAudio()
+    }
+    else if (this.audioStarted) {
+      // The phase left the audio window (the buffer finished or the frame
+      // landed in the trailing silence): release the playback the manager
+      // started instead of carrying the previous cycle's state forward.
+      this.stopAudioIfStartedByManager()
+      this.audioStarted = false
+      this.audioStartedByManager = false
     }
   }
 
