@@ -27,6 +27,7 @@
  * something arriving.
  */
 import { clamp } from '../core/util.js';
+import { OneShots } from './oneshot.js';
 
 /* G4. Below the start lights on purpose — those live at 740 and 1110, up
    where an engine cannot reach, and this one has nothing to compete with. */
@@ -62,6 +63,7 @@ export class FinishTones {
   constructor(ctx, dest) {
     this.ctx = ctx;
     this.nodes = [];
+    this.shots = new OneShots();
     const node = n => { this.nodes.push(n); return n; };
 
     this.out = node(ctx.createGain());
@@ -144,7 +146,14 @@ export class FinishTones {
     g.connect(this.out);
     osc.start(t);
     osc.stop(t + STAMP_DUR + 0.05);
-    osc.onended = () => { osc.disconnect(); g.disconnect(); };
+    /* A stamp is 0.24 s and is still on the bus when a fast restart can
+       arrive, so it is tracked like the chord. Registered after the envelope
+       is scheduled so cancel() has something to fade from. */
+    const rec = this.shots.track(g.gain, [osc]);
+    osc.onended = () => {
+      this.shots.done(rec);
+      osc.disconnect(); g.disconnect();
+    };
 
     this._voice('sine', TICK_HZ, TICK_LEVEL, 0, t, TICK_DUR, this.body);
   }
@@ -170,10 +179,20 @@ export class FinishTones {
     g.connect(dest);
     osc.start(t);
     osc.stop(t + dur + 0.05);
-    osc.onended = () => { osc.disconnect(); g.disconnect(); };
+    const rec = this.shots.track(g.gain, [osc]);
+    osc.onended = () => {
+      this.shots.done(rec);
+      osc.disconnect(); g.disconnect();
+    };
+  }
+
+  /** Fade out and stop anything still sounding — a restart, not a settle. */
+  cancel(t) {
+    this.shots.cancel(t);
   }
 
   dispose() {
+    this.shots.dispose();
     for (const n of this.nodes) n.disconnect();
   }
 }

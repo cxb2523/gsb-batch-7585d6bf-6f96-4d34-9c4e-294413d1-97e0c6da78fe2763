@@ -15,6 +15,7 @@
  */
 import { clamp, approach } from '../core/util.js';
 import { harmonicWave, noiseSource } from './noise.js';
+import { OneShots } from './oneshot.js';
 
 const BOOST_SEC = 1.2;           // matches car/physics.js
 
@@ -25,6 +26,7 @@ export class FeedbackVoices {
     this.sources = [];
     this.buf = buffers.white;
     this.boost = 0;
+    this.shots = new OneShots();
     const node = n => { this.nodes.push(n); return n; };
 
     /* The pad's second engine ------------------------------------------ */
@@ -152,7 +154,11 @@ export class FeedbackVoices {
     this.kickBand.frequency.exponentialRampToValueAtTime(1900 + rev * 1100, t + 0.18);
     src.start(t, 0.37);
     src.stop(t + 0.21);
-    src.onended = () => { src.disconnect(); g.disconnect(); };
+    const rec = this.shots.track(g.gain, [src]);
+    src.onended = () => {
+      this.shots.done(rec);
+      src.disconnect(); g.disconnect();
+    };
   }
 
   _tone(t, f0, f1, level, dur, type) {
@@ -169,10 +175,28 @@ export class FeedbackVoices {
     g.connect(this.positionOut);
     osc.start(t);
     osc.stop(t + dur + 0.03);
-    osc.onended = () => { osc.disconnect(); g.disconnect(); };
+    const rec = this.shots.track(g.gain, [osc]);
+    osc.onended = () => {
+      this.shots.done(rec);
+      osc.disconnect(); g.disconnect();
+    };
+  }
+
+  /**
+   * Fade out and stop every punctuation voice still sounding.
+   *
+   * Called on a restart for the same reason start.js and finish.js have one:
+   * the rank notes are 0.3 s and the boost ignition 0.18 s, so a restart can
+   * land on top of either, and the new race's lights must not be layered over
+   * the old race's last classification. The sustained boost motor is NOT here
+   * — it is continuous, and the settle gate in index.js owns it.
+   */
+  cancel(t) {
+    this.shots.cancel(t);
   }
 
   dispose() {
+    this.shots.dispose();
     for (const s of this.sources) { try { s.stop(); } catch (_) {} }
     for (const n of this.nodes) n.disconnect();
     for (const s of this.sources) s.disconnect();

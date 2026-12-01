@@ -4,7 +4,7 @@
  * blobs. Every sound is built at runtime out of oscillators, Float32Arrays of
  * seeded noise, biquads and envelopes. See engine.js for the interesting part.
  *
- * The whole engine is one object with a five-call surface, and it is
+ * The whole engine is one object with a seven-call surface, and it is
  * deliberately ignorant of the game — it takes a plain state struct once per
  * frame and never touches the car, the track or the renderer:
  *
@@ -20,6 +20,8 @@
  *   audio.finishTone(kind, win);      // 'flag' at the line, 'card' after it
  *   audio.positionTone(direction);     // 'gained' or 'lost'
  *   audio.boostTone(rpm);              // pad ignition; boostTimer sustains it
+ *   audio.settle();                    // the race is over: fade the world out
+ *   audio.unsettle();                  // a race is (re)starting: bring it back
  *
  * Every field is optional and the second line is the newer half:
  *
@@ -59,6 +61,16 @@ import { FeedbackVoices } from './feedback.js';
 
 const SEED = 4711;
 
+/* How long the settle gate takes, seconds — one time constant, not a ramp
+   length. At 0.16 s the gate is about a fifth of the way down in 35 ms and
+   effectively shut in 0.8 s: fast enough that the card's stamp lands on a
+   quiet bed, slow enough that nothing steps. */
+const SETTLE_TAU = 0.16;
+/* And the way back, which is quicker and deliberately so. A settle is the
+   world leaving; an un-settle is a race starting and the player is already
+   looking at the lights. */
+const UNSETTLE_TAU = 0.08;
+
 export class Audio {
   /**
    * No AudioContext is created here. Constructing one before a user gesture
@@ -83,6 +95,11 @@ export class Audio {
     this._airborne = false;
     this._duck = 0;
     this._speed = 0;
+    /* The race is live until settle() is called. Kept as a field rather than
+       inferred from the gate values, because a gate is in the middle of an
+       exponential fade for a second after either call and the two calls are
+       not symmetric in what else they have to do. */
+    this._settled = false;
     /* Defaults chosen so the game sounds like a coast road before anything is
        wired: a road forty metres above the water with the sea somewhere off to
        the left is the setting, and a state struct that omits the new fields
@@ -210,8 +227,6 @@ export class Audio {
        the balance between the car, the world and the hits can be set. */
     this.bus = ctx.createGain();
     this.bus.gain.value = 1.15;
-    this.bus.connect(this.duck);
-
     /* The car and the world are separate buses, and not for tidiness. The
        reverb below is the sound of the cliff reflecting the car, which is a
        thing that happens to the car; the ocean is already several hundred
@@ -220,7 +235,41 @@ export class Audio {
        of clarity in the low mids for no gain at all. */
     this.amb = ctx.createGain();
     this.amb.gain.value = 1.05;
-    this.amb.connect(this.duck);
+
+    /* The settle gates.
+     *
+     * Two gains, one per continuous bus, always written together — closed
+     * when the flag falls and the car is coming to rest, opened on a restart.
+     * Two rather than one because the car and the sea do not share a send:
+     * the car goes to the cliff's convolver and the sea does not (see above),
+     * so a single combined gate would either put the surf into the reverb it
+     * was deliberately kept out of, or take the send from upstream of the
+     * gate and leave the car's reverb tail ringing after the settle. Splitting
+     * the gate keeps each bus's routing exactly as it was and still silences
+     * both with one automation — the two parameters are written in the same
+     * call, from the same clock, with the same time constant, so they cannot
+     * drift.
+     *
+     * The gates sit UPSTREAM of the one-shot buses, which is the half that
+     * matters: impacts, start lights, the finish chord, rank punctuation and
+     * the boost ignition all join further down the graph, so a settle does
+     * not swallow the flag or the card. That is the requirement — the race is
+     * over, the car goes quiet, the result is still announced. The one
+     * continuous voice that has to go down with the car is the boost pad's
+     * second motor, and it joins `bus` on the right side of the car gate for
+     * exactly that reason. */
+    this.carGate = ctx.createGain();
+    this.carGate.gain.value = 1;
+    this.carGate.connect(this.duck);
+    this.bus.connect(this.carGate);
+
+    this.ambGate = ctx.createGain();
+    this.ambGate.gain.value = 1;
+    this.ambGate.connect(this.duck);
+    this.amb.connect(this.ambGate);
+
+    /* Both, in one place, so nothing can write one and forget the other. */
+    this.settleGates = [this.carGate.gain, this.ambGate.gain];
 
     /* Impacts join downstream of the duck.
      *
@@ -232,6 +281,14 @@ export class Audio {
     this.hits = ctx.createGain();
     this.hits.gain.value = 1.3;
     this.hits.connect(this.comp);
+
+    /* And the one-shots join upstream of `duck` but downstream of the settle
+       gate — that is the whole requirement. `hits` is here, on the same node
+       as a collision; the start lights, the finish chord, the rank notes and
+       the boost ignition all hang off it, which is why a settle leaves them
+       audible. The boost pad's sustained motor is the exception and joins
+       `bus` instead, so it goes down with the car. See the settle gate above
+       and feedback.js, which argues the split. */
 
     /* A short procedural coast tail. Not reverb for its own sake: without any
        early reflection the car sounds like it is in an anechoic chamber, and
@@ -294,11 +351,19 @@ export class Audio {
     this.send = ctx.createGain();
     this.send.gain.value = 0.5;
     this.send.connect(this.verb);
-    this.bus.connect(this.send);
-    /* Hits go to the cliff too — arguably more than anything else does, since
+    /* The car's reverb send is taken from the gate's OUTPUT, not from `bus`
+       directly. A send fed upstream of the gate would keep the engine
+       bouncing off the cliff for the convolver's whole tail after a settle —
+       quiet at the master and still audible in the space, which sounds like a
+       bug rather than a fade. Downstream of the gate, the tail decays with
+       its source.
+       The sea is deliberately not in this send — see the two-bus comment at
+       `amb` — so the split into two gates costs the surf nothing.
+       Hits go to the cliff too — arguably more than anything else does, since
        a bang is the one signal short enough for a discrete reflection to be
        heard as a reflection rather than as a thickening. */
     this.hits.connect(this.send);
+    this.carGate.connect(this.send);
 
     this.engine = new EngineVoice(ctx, this.bus, buffers, this.seed + 91);
     this.surface = new SurfaceVoices(ctx, this.bus, buffers, this.seed + 404);
@@ -357,6 +422,96 @@ export class Audio {
   stop() {
     this.running = false;
     if (this.ctx && !this.offline) this.ctx.suspend().catch(() => {});
+  }
+
+  /** The current clock, clamped the way every scheduler here needs it.
+      Offline, `now` IS the clock; live, currentTime may have moved past it. */
+  _now() {
+    return this.offline ? this.now : Math.max(this.now, this.ctx.currentTime);
+  }
+
+  /**
+   * The race is over. Take the world down.
+   *
+   * Called once the player has crossed and the car is coming to rest: the
+   * engine, the tyres, the wind and the sea are all still running on their
+   * last frame's state and would otherwise keep running under the results
+   * card forever. This closes the settle gate, which is the single gain every
+   * continuous layer joins, over a little under a second — long enough to read
+   * as the world going quiet rather than as the sound being switched off, and
+   * short enough that it is done before the card lands.
+   *
+   * What survives: every one-shot bus. finishTone ('flag' and 'card'),
+   * startTone, positionTone, boostTone and impact all join downstream of the
+   * gate, so the flag still rings, the card still stamps, and a rank change
+   * after the line can still be heard. The impact bus is upstream of nothing
+   * that is gated, so a collision on the run-off still registers.
+   *
+   * What does not: the car, the tyres, the wind, the surf, the sea air and
+   * the boost motor. Their own update() calls keep writing the parameters
+   * they always wrote — see update(), which forces the gate closed after the
+   * layers have been stepped — so this cannot be undone by the next frame
+   * arriving with a speed still on it.
+   *
+   * Idempotent and re-entrant: calling it twice rewrites the same target from
+   * wherever the gate currently is, and `cancelAndHoldAtTime` makes that a
+   * continuation rather than a jump. */
+  settle() {
+    if (!this.ctx || !this.settleGates) return;
+    this._settled = true;
+    this._writeGate(0, this._now(), SETTLE_TAU);
+  }
+
+  /**
+   * A race is (re)starting. Bring the world back.
+   *
+   * `restart()` in main.js calls this before it puts the car back on the grid,
+   * for a reason: a settle that was still latched would silence the new race
+   * entirely, and the new race's count, launch and first corner would arrive
+   * over the top of a gate that never opened. The reset is also where the
+   * one-shots are cut — the previous race's finish chord and rank notes are
+   * still sounding for up to a second and three quarters, and the new race's
+   * start lights must not be layered under them.
+   *
+   * The gate rewrite is a smooth open, not a snap, on the same terms as the
+   * close: a hard step back to unity is a click on whatever continuous voice
+   * was still audible, and even at zero output the compressor and limiter
+   * downstream would hear the step.
+   *
+   * Fading the one-shots is a setTargetAtTime into a stop, not a disconnect —
+   * see oneshot.js. */
+  unsettle() {
+    if (!this.ctx) return;
+    this._settled = false;
+    const t = this._now();
+    if (this.settleGates) this._writeGate(1, t, UNSETTLE_TAU);
+    /* Silence anything from the previous race before the new one can schedule
+       on top of it. Not gated on `_settled`: a restart from a live race — the
+       pause menu's RESTART, which can happen at any point — must cut a chord
+       the same way a restart from the card does. */
+    this.startTones?.cancel(t);
+    this.finishTones?.cancel(t);
+    this.feedback?.cancel(t);
+    this.engine?.cancel(t);
+    this.impacts?.cancel(t);
+  }
+
+  /**
+   * Write both settle gates, interrupting whatever ramp is already on them.
+   *
+   * `cancelAndHoldAtTime` where it exists, because a second settle landing on
+   * the first must continue from the gates' actual values rather than restart
+   * from their intrinsic ones — the `duck` bus learned this the hard way, see
+   * the sidechain above. The fallback is the same shape, one step less exact.
+   *
+   * Both parameters are written here, in the same loop, so a caller cannot
+   * close the car and leave the sea — or the reverse. */
+  _writeGate(value, t, tau) {
+    for (const g of this.settleGates) {
+      if (g.cancelAndHoldAtTime) g.cancelAndHoldAtTime(t);
+      else { g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); }
+      g.setTargetAtTime(value, t, tau);
+    }
   }
 
   setMasterVolume(v) {
@@ -476,6 +631,25 @@ export class Audio {
       this.wetThru[ch].gain.setTargetAtTime(1 - swap, t, 0.5);
       this.wetSwap[ch].gain.setTargetAtTime(swap, t, 0.5);
     }
+
+    /* And the settle gate, LAST and only while settled.
+     *
+     * The layers above are stepped on every frame, settled or not — their
+     * update() calls write the same parameters they always wrote — which is
+     * what gives the gate something to close over rather than freezing the
+     * engine mid-rev. But that means each of those calls could in principle
+     * write a parameter on the wrong side of the gate; it is the gate's
+     * position that keeps them quiet. Re-writing it here each frame while
+     * settled is cheap, keeps a single owner, and means a stray settling
+     * frame cannot be undone by a later update. It is also what makes
+     * settle() safe to call before the next update rather than after it.
+     *
+     * Not written while live: the gate must be free to sit wherever
+     * unsettle() left it, and an unconditional write here would either
+     * reopen a freshly settled gate or hold a freshly opened one down. */
+    if (this._settled) {
+      for (const g of this.settleGates) g.setTargetAtTime(0, t, SETTLE_TAU);
+    }
   }
 
   /** One-shot collision. Rate limited internally; safe to call every frame. */
@@ -585,7 +759,7 @@ export class Audio {
     this.finishTones.dispose();
     this.feedback.dispose();
     for (const n of [this.bus, this.amb, this.hits, this.duck, this.send, this.verb,
-      this.wet, ...this.wetNet, ...this.wetThru, ...this.wetSwap,
+      this.wet, this.carGate, this.ambGate, ...this.wetNet, ...this.wetThru, ...this.wetSwap,
       this.comp, this.limiter, this.dcBlock, this.master]) n.disconnect();
     if (this._ownsContext && this.ctx.close) this.ctx.close().catch(() => {});
     this.ctx = null;

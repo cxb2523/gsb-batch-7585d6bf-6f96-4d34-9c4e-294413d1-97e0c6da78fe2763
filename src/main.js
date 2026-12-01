@@ -1287,6 +1287,19 @@ class Game {
     const endTone = this.ending.takeTone();
     if (endTone) this.audio.finishTone(endTone, this.ending.won);
 
+    /* The car has crossed and is being brought to rest. From here on the
+       world's continuous layers — engine, tyres, wind, sea — are on a clock
+       that is running down, not a race that is getting slower, so they are
+       settled between the flag and the card. The one-shots are unaffected:
+       the flag and card above and the rank notes below still fire through the
+       settle gate.
+       Keyed on the ending having started rather than on `p.finished`, because
+       the ending is the authority on when the crossing sequence is on, and its
+       `arm()` (called by restart()) clears it. Idempotent — the audio's
+       settle() rewrites the same target each call — so this is a per-frame
+       call and not an edge. */
+    if (this.ending.alive) this.audio.settle();
+
     /* Automatic unstick. The AI has had one since the race system landed —
        race/index.js recovers a stranded bot after 2.5 s — but the player had
        nothing except an R key they have no way of knowing about, so a spin
@@ -1754,6 +1767,16 @@ class Game {
        afterwards, which is the only caller that wants one. */
     this.title.skip();
     this.pause.close();
+    /* The audio first, before the car is put back on the grid.
+     *
+     * Two things have to be undone and both are about the previous race
+     * outliving its ending: the settle gate has to be reopened, or the new
+     * race would run silent from the lights to the first corner, and any
+     * one-shot still sounding — the finish chord is 1.75 s and R goes live at
+     * 1.45 s — has to be cut, or the new race's start lights arrive layered
+     * under the old one's. `unsettle()` owns both, and it is a no-op on the
+     * first restart of a page, where there is no context yet. */
+    this.audio.unsettle();
     this.resetSimClock();
     const p = this.player;
     p.placeAt(34, 0);

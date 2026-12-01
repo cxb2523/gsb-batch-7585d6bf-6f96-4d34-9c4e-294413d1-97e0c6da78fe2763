@@ -15,6 +15,7 @@
  */
 import { clamp, lerp } from '../core/util.js';
 import { rng, rand } from '../core/rng.js';
+import { OneShots } from './oneshot.js';
 
 const MIN_GAP = 0.055;      // seconds between hits
 const BUDGET = 5;           // hits in flight before new ones are refused
@@ -26,6 +27,7 @@ export class Impacts {
     this.buf = buffers.white;
     this.rand = rand(rng(seed));
     this.nodes = [];
+    this.shots = new OneShots();
     this.last = -1e9;
     this.charged = -1e9;
     this.budget = BUDGET;
@@ -114,7 +116,11 @@ export class Impacts {
       g.connect(dest);
       src.start(t, r.f(0, this.buf.duration - dur * rate - 0.01));
       src.stop(t + dur + 0.02);
-      src.onended = () => { src.disconnect(); g.disconnect(); };
+      const rec = this.shots.track(g.gain, [src]);
+      src.onended = () => {
+        this.shots.done(rec);
+        src.disconnect(); g.disconnect();
+      };
     };
 
     const hard = lerp(0.35, 1, tone);
@@ -139,7 +145,11 @@ export class Impacts {
     og.connect(this.out);
     osc.start(t);
     osc.stop(t + 0.4);
-    osc.onended = () => { osc.disconnect(); og.disconnect(); };
+    const rec = this.shots.track(og.gain, [osc]);
+    osc.onended = () => {
+      this.shots.done(rec);
+      osc.disconnect(); og.disconnect();
+    };
 
     /* Sub.
      *
@@ -170,7 +180,11 @@ export class Impacts {
       sg.connect(this.out);
       sub.start(t);
       sub.stop(t + 0.55);
-      sub.onended = () => { sub.disconnect(); sg.disconnect(); };
+      const srec = this.shots.track(sg.gain, [sub]);
+      sub.onended = () => {
+        this.shots.done(srec);
+        sub.disconnect(); sg.disconnect();
+      };
     }
 
     /* Suspension. Only on the dull hits, which is to say landings: springs
@@ -186,7 +200,26 @@ export class Impacts {
     }
   }
 
+  /**
+   * Fade out and stop any hit still sounding.
+   *
+   * Called on a restart: a landing or a scrape can still be ringing when the
+   * player takes the way out of the results card, and the new race must not
+   * open on the old one's collision.
+   *
+   * The rate limiter's own state is deliberately NOT reset. `last`, `charged`
+   * and `budget` are about how hard the physics is allowed to drive this
+   * layer, not about which race it is, and clearing the budget on a restart
+   * would hand a player five free hits the moment a race begins. The restart
+   * is 20+ seconds from the previous crossing in this harness and seconds in
+   * the game, both far longer than MIN_GAP, so no hit is lost to it either.
+   */
+  cancel(t) {
+    this.shots.cancel(t);
+  }
+
   dispose() {
+    this.shots.dispose();
     for (const n of this.nodes) n.disconnect();
   }
 }

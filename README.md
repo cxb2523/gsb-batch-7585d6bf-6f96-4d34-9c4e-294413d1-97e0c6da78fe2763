@@ -51,7 +51,7 @@ http://localhost:8123/#seed=22
 
 **Interface.** An elevation card showing progress and total drop, a traffic strip mapping rival positions onto a player-centred hyperbolic axis, position badge, timer and speedometer. Drawn entirely in canvas with procedurally constructed letterforms.
 
-**Audio.** Synthesised in the Web Audio graph: engine tone driven by speed and load, tyre scrub, wind, impacts, and event cues, with a sidechain so one-shots cut through the engine.
+**Audio.** Synthesised in the Web Audio graph: engine tone driven by speed and load, tyre scrub, wind, impacts, and event cues, with a sidechain so one-shots cut through the engine. The ending is part of the mix: when the flag falls, a settle gate fades every continuous layer — engine, tyres, wind, surf — while leaving the flag chord, the results stamp and rank notes audible, and a restart reopens the gate and cuts the previous race's one-shots.
 
 ## Rendering
 

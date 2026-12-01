@@ -33,6 +33,7 @@
 import { clamp, lerp, approach, smoothstep } from '../core/util.js';
 import { rng, rand } from '../core/rng.js';
 import { noiseSource, saturationCurve, harmonicWave } from './noise.js';
+import { OneShots } from './oneshot.js';
 
 const REV_MAX = 7400;            // matches car/physics.js, for rpm → Hz
 const REV_IDLE = 1050;
@@ -45,6 +46,7 @@ export class EngineVoice {
     this.rand = rand(rng(seed));
     this.nodes = [];
     this.sources = [];
+    this.shots = new OneShots();
 
     const node = (n) => { this.nodes.push(n); return n; };
 
@@ -356,7 +358,11 @@ export class EngineVoice {
     g.connect(this.barkBand);
     src.start(t, r.f(0, this.buf.duration - dur * 1.5 - 0.01));
     src.stop(t + dur + 0.02);
-    src.onended = () => { src.disconnect(); g.disconnect(); };
+    const rec = this.shots.track(g.gain, [src]);
+    src.onended = () => {
+      this.shots.done(rec);
+      src.disconnect(); g.disconnect();
+    };
 
     /* The band sweeps with the burst rather than sitting still: a fixed-band
        noise burst is a hi-hat, a sweeping one is gas moving through a pipe. */
@@ -367,7 +373,20 @@ export class EngineVoice {
       up ? f0 * 0.40 : f0 * 2.3, t + dur);
   }
 
+  /**
+   * Fade out and stop any gearchange bark still sounding.
+   *
+   * Called on a restart, for the same reason finish.js has one: a bark is
+   * 85–160 ms and can overlap the moment the previous race is abandoned, and
+   * the new race's lights must not sit under it. The engine's continuous
+   * layers are gated in index.js and are not this method's business.
+   */
+  cancel(t) {
+    this.shots.cancel(t);
+  }
+
   dispose() {
+    this.shots.dispose();
     for (const s of this.sources) { try { s.stop(); } catch (_) {} }
     for (const n of this.nodes) n.disconnect();
     for (const s of this.sources) s.disconnect();

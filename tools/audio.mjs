@@ -335,6 +335,86 @@ await (async () => {
         solo: ['finish'],
       },
 
+      /* ---- the ending and the restart -----------------------------------
+       *
+       * The chain the game actually runs: racing → the flag → settle → the
+       * card and the classification → restart. Each scenario below pins one
+       * link of it.
+       *
+       * `settleAt` is a time, and from it the harness calls audio.settle()
+       * EVERY FRAME until `unsettleAt` — which is exactly what main.js does
+       * while the ending is alive. That is deliberate: the question is not
+       * whether one call silences the world but whether a hundred of them,
+       * interleaved with update() calls that still see a car doing 35 m/s,
+       * can leave it silent. The layers are stepped every frame of the
+       * settled window, so any path by which update() could win the argument
+       * shows up here as a bed that comes back up.
+       *
+       * The one-shots are scheduled INTO the settled window on purpose. A
+       * settle that also swallowed the flag would pass a "the world went
+       * quiet" test and fail the thing the settle exists for. */
+      {
+        name: 'settle',
+        dur: 8,
+        state: () => at({
+          rpm: 0.78, speed: 35, throttle: 0.8, gear: 4,
+          wheelSlip: 0.45, slipAngle: -0.3,
+          shoreDistance: 12, shoreDrop: 8, oceanSide: -1,
+        }),
+        settleAt: 1.5,
+        finishTones: [[3.2, 'flag', true], [4.9, 'card', true]],
+        /* After the card, in the settled bed: a classification change still
+           has to be audible once the race is over. */
+        positions: [[6.2, 'gained']],
+        windows: [
+          ['bed', 0.7, 1.4],
+          ['quiet', 2.3, 3.1],
+          ['flag', 3.2, 4.3],
+          ['card', 4.9, 5.5],
+          ['rank', 6.2, 6.9],
+        ],
+      },
+      {
+        name: 'restart',
+        dur: 24,
+        /* Settle, launch a chord and a GO tone under it, then restart: the
+           old voices must be cut and the car must come back. Both are measured
+           in the mix — `after` is louder than `quiet` by the whole engine the
+           gate is holding down — and the removals on the soloed layers through
+           the gate, because `bus` is upstream of it and a solo there cannot
+           see a voice the gate has already silenced. */
+        state: () => at({
+          rpm: 0.78, speed: 35, throttle: 0.8, gear: 4,
+          wheelSlip: 0.45, slipAngle: -0.3,
+          shoreDistance: 12, shoreDrop: 8, oceanSide: -1,
+        }),
+        settleAt: 1.5,
+        unsettleAt: 19.4,
+        /* Fired at 19.35 s, 0.05 s before the restart, so the cancel has to
+           catch it at the top of its envelope rather than at the end: the
+           chord is 1.75 s long and would ring to 21.1 s. `tail` at 19.9 s is
+           inside that decay, so without the cancel it is unmistakable; with
+           it, the window is silence and the new race's car is all that is
+           left. */
+        finishTones: [[19.35, 'flag', true]],
+        /* A GO tone from the previous race, fired 0.05 s before the restart
+           and a full 0.95 s long. Without the one-shot cancel it would still
+           be at a fifth of its peak in the `pre` window; with it, `pre` is
+           silence. Fired close to the restart on purpose — a tone fired early
+           has decayed below anything measurable by the time the restart
+           happens, and the test would pass whether the cancel ran or not. */
+        tones: [[19.35, true], [20.2, false]],
+        windows: [
+          ['bed', 0.7, 1.4],
+          ['quiet', 2.3, 3.1],
+          ['chord', 19.35, 19.6],
+          ['pre', 19.55, 19.75],
+          ['tail', 19.9, 20.6],
+          ['after', 22.4, 23.8],
+        ],
+        solo: ['finish'],
+      },
+
       /* ---- worst case ----------------------------------------------------
        *
        * Everything at once, which is the only measurement in this file that
@@ -509,7 +589,7 @@ await (async () => {
     }
 
     /* ---- render -------------------------------------------------------- */
-    async function render(sc, solo, vol = 0.5) {
+    async function render(sc, solo, vol = 0.5, after = false) {
       /* Stereo, since the tyres pan with slip angle and the ocean sits on one
          side of the road. A mono render sums them and reports that both
          features work perfectly while hearing neither. */
@@ -519,23 +599,50 @@ await (async () => {
       audio.setMasterVolume(vol);
       if (solo) {
         const buses = audio.buses();
+        /* Normal solo taps `bus`, which is upstream of the settle gate — the
+           right place to measure a layer's own character, and the wrong place
+           to ask whether a one-shot survived a settle. `after: true` taps the
+           duck, downstream of the gate and upstream of the compressor, so a
+           settled car is silent but the flag and the card are not. Same
+           layer, different question. */
+        const tap = after ? audio.duck : audio.bus;
         for (const [name, node] of Object.entries(buses)) {
           node.disconnect();
-          if (name === solo) node.connect(audio.bus);
+          if (name === solo) node.connect(tap);
         }
       }
       const H = 1 / 60;
       const hits = (sc.hits || []).slice();
       const tones = (sc.tones || []).slice();
       const fin = (sc.finishTones || []).slice();
+      const pos = (sc.positions || []).slice();
       for (let i = 0; i * H < sc.dur; i++) {
         const t = i * H;
         audio.update(H, sc.state(t));
+        if (sc.settleAt != null && t >= sc.settleAt
+          && (sc.unsettleAt == null || t < sc.unsettleAt)) {
+          /* Per frame, as the game does it. A settle that only works when it
+             is called once is not a settle — update() is still being handed a
+             car at speed on every one of these frames. */
+          audio.settle();
+        }
         while (hits.length && hits[0][0] <= t) audio.impact(hits.shift()[1]);
         while (tones.length && tones[0][0] <= t) audio.startTone(tones.shift()[1]);
         while (fin.length && fin[0][0] <= t) {
           const [, kind, win] = fin.shift();
           audio.finishTone(kind, win);
+        }
+        while (pos.length && pos[0][0] <= t) {
+          const [, dir] = pos.shift();
+          audio.positionTone(dir);
+        }
+        /* After the one-shots on purpose: a restart happens between frames in
+           the game, after the card has been read, and it must be able to cut
+           a chord that was fired on an earlier frame. Firing it on the same
+           frame and cancelling it on the same frame would test the order of
+           two calls rather than the behaviour. */
+        if (sc.unsettleAt != null && t < sc.unsettleAt && t + H >= sc.unsettleAt) {
+          audio.unsettle();
         }
       }
       const buf = await ctx.startRendering();
@@ -570,6 +677,23 @@ await (async () => {
       }
     }
 
+    /* The one-shot layers are measured twice on the ending scenarios: once
+       soloed through `bus` (its own character) and once through `duck`
+       (whether it survives the settle gate). The second render is the one
+       that answers the requirement, so it is kept in its own row set.
+       `bus` is upstream of the gate, which is why the ordinary solo cannot
+       answer it: a chord fired while settled and soloed through `bus` is
+       still silenced by the gate on its way out. */
+    const gated = [];
+    for (const [scName, which] of [['settle', 'finish'], ['settle', 'start'],
+      ['settle', 'position'], ['restart', 'finish'], ['restart', 'start']]) {
+      const sc = SCENARIOS.find(x => x.name === scName);
+      const d = await render(sc, which, 0.5, true);
+      for (const [label, t0, t1] of sc.windows) {
+        gated.push({ name: scName, window: label, layer: which, ...measure(d[0], d[1], t0, t1) });
+      }
+    }
+
     /* The offline path is the one that gets measured, so the live path — the
        one the game actually uses — needs its own proof that it boots, runs a
        frame loop and tears down without throwing. Headless Chromium has no
@@ -590,6 +714,21 @@ await (async () => {
         }));
       }
       a.impact(0.6);
+      /* The ending's two calls, live. `settle` is called every frame while the
+         ending is alive and `unsettle` from restart(); both write gate
+         parameters and cut one-shots, and neither may throw on a real context
+         where currentTime is moving and `cancelAndHoldAtTime` is the path
+         taken. The offline renders prove the behaviour; this proves the
+         wiring. */
+      for (let i = 0; i < 30; i++) {
+        a.update(1 / 60, at({ rpm: 0.3, speed: 8 }));
+        a.settle();
+      }
+      a.finishTone('flag', true);
+      a.positionTone('gained');
+      await a.start();
+      a.unsettle();
+      a.startTone(false);
       /* A struct with none of the optional fields, straight after one with all
          of them: the shore has to be latched rather than snapped back, and
          nothing may throw on a missing field. */
@@ -603,10 +742,10 @@ await (async () => {
       live = 'threw: ' + (e && e.message);
     }
 
-    return { mix, layers, hot, live };
+    return { mix, layers, gated, hot, live };
   }, SR));
 
-  const { mix, layers, hot, live } = out;
+  const { mix, layers, gated, hot, live } = out;
   const pad = (s, n) => String(s).padEnd(n);
   const num = (s, n) => String(s).padStart(n);
   const m = (n, w) => mix.find(r => r.name === n && (!w || r.window === w));
@@ -637,6 +776,15 @@ await (async () => {
       num(r.amDepth.toFixed(2), 7) + num(r.amRate, 7) + num(r.peakAt.toFixed(3), 9));
   }
 
+  console.log('\n  one-shots through the settle gate (soloed at the duck)');
+  console.log('  ' + pad('scenario', 13) + pad('window', 11) + pad('layer', 9) +
+    num('peak', 7) + num('rms', 9) + num('centroid', 10));
+  console.log('  ' + '─'.repeat(59));
+  for (const r of gated) {
+    console.log('  ' + pad(r.name, 13) + pad(r.window, 11) + pad(r.layer, 9) +
+      num(r.peak.toFixed(3), 7) + num(r.rms.toFixed(5), 9) + num(r.centroid, 10));
+  }
+
   /* Thresholds, and why each is where it is. "Silent" is quieter than a fader
      at the bottom of its useful travel. A DC offset past a percent of full
      scale costs audible headroom for the whole run. The brightness margins are
@@ -647,7 +795,11 @@ await (async () => {
 
   for (const r of mix) {
     check(!r.clipped, `${r.name}/${r.window}: ${r.clipped} samples past ±1 (peak ${r.peak})`);
-    check(r.rms > 0.004, `${r.name}/${r.window}: silent (rms ${r.rms})`);
+    /* `quiet` is the one window in the file that is supposed to be silent —
+       that is the whole point of the ending scenarios — so the blanket
+       nothing-is-silent rule skips it. It is not dropped from the suite: its
+       own threshold is below, and it is stricter than this one. */
+    if (r.window !== 'quiet') check(r.rms > 0.004, `${r.name}/${r.window}: silent (rms ${r.rms})`);
     check(Math.abs(r.dc) < 0.01, `${r.name}/${r.window}: DC offset ${r.dc}`);
     check(r.peak < 0.98, `${r.name}/${r.window}: no headroom (peak ${r.peak})`);
   }
@@ -808,6 +960,93 @@ await (async () => {
     `heavy landing as bright as a collision: ${heavy.centroid} Hz vs ` +
     `${L('impact', 'impact', 'hard').centroid} Hz`);
 
+  /* ---- the ending and the restart ------------------------------------- */
+  /* The settle is a gate over the continuous layers only. Three things have
+     to be true at once, and each is a different failure:
+
+       the world goes quiet        quiet.rms << bed.rms
+       the one-shots survive it    flag/card/rank still measure above the bed
+       a restart brings it back    after.rms ≈ bed.rms again
+
+     All three are measured on the FULL MIX except the chord's survival,
+     which is also measured through the gate on the soloed finish layer —
+     the mix could be quiet for the right reason and loud for the wrong one. */
+  const sBed = m('settle', 'bed'), sQuiet = m('settle', 'quiet');
+  check(sQuiet.rms < sBed.rms * 0.05,
+    `settle does not silence the world: ${sBed.rms} rms racing → ${sQuiet.rms} settled`);
+  /* And it goes DOWN, not just away. The peak in the quiet window is a
+     transient from the racing bed's last frames leaking through the tail of
+     the gate; what matters is that it is well under the bed's. */
+  check(sQuiet.peak < sBed.peak * 0.15,
+    `settle is a fader, not a cut — the bed is still audible: peak ${sQuiet.peak}`);
+
+  /* The one-shots land INSIDE the settled window and must still measure.
+     Thresholds are the ones the same effects clear in the racing bed, minus
+     the headroom the settle buys: a flag that could only be heard over a
+     quiet car would be a flag that stops working when it matters. */
+  const sFlag = m('settle', 'flag'), sCard = m('settle', 'card'), sRank = m('settle', 'rank');
+  check(sFlag.peak > 0.2, `flag swallowed by the settle: peak ${sFlag.peak}`);
+  check(sCard.peak > 0.1, `card swallowed by the settle: peak ${sCard.peak}`);
+  check(sRank.peak > 0.1, `rank note swallowed by the settle: peak ${sRank.peak}`);
+  /* And they are louder than the settled bed they land on — the contrast
+     question, not the level one. */
+  check(sFlag.peak > sQuiet.peak * 10,
+    `flag does not stand out of the settled bed: ${sFlag.peak} vs ${sQuiet.peak}`);
+
+  /* Through the gate, on the layer itself. The solo tap here is `duck`, so
+     this is the signal as the master hears it, not as `bus` carries it. */
+  const gFlag = gated.find(r => r.layer === 'finish' && r.window === 'flag');
+  const gQuiet = gated.find(r => r.layer === 'finish' && r.window === 'quiet');
+  check(gFlag && gFlag.peak > 0.2,
+    `finish chord does not survive the settle gate: peak ${gFlag && gFlag.peak}`);
+  check(gQuiet && gQuiet.rms < 0.004,
+    `finish bus is still sounding with nothing to say: rms ${gQuiet && gQuiet.rms}`);
+
+  /* Restart. `quiet` and `bed` are the same frames as the settle scenario,
+     so the pair below says the gate closed. `after` says it opened: the car
+     has to be back at something like the level it was at before the settle,
+     not merely nonzero. */
+  const rBed = m('restart', 'bed'), rQuiet = m('restart', 'quiet');
+  const rAfter = m('restart', 'after');
+  check(rQuiet.rms < rBed.rms * 0.05,
+    `restart scenario does not settle: ${rBed.rms} → ${rQuiet.rms}`);
+  check(rAfter.rms > rBed.rms * 0.8,
+    `restart does not bring the world back: ${rAfter.rms} after vs ${rBed.rms} racing`);
+  /* And the chord is gone. The gated `chord` window hears it; `tail` is far
+     enough after its natural end that, without the cancel, it would still be
+     ringing — the envelope is 1.75 s and the restart lands at 1.4 s. Both are
+     measured through the gate, because a tape solo cannot see a voice the
+     gate has already silenced. */
+  const gChord = gated.find(r => r.name === 'restart' && r.layer === 'finish' && r.window === 'chord');
+  const gTail = gated.find(r => r.name === 'restart' && r.layer === 'finish' && r.window === 'tail');
+  /* Lower than the settled flag's threshold on purpose: this chord is fired
+     50 ms before the restart, so the gate has already begun closing over the
+     first tiny fraction of it. The number only has to be large enough to
+     prove there was a chord to cancel, and it is checked as much against the
+     tail window below, which would be full without the cancel. */
+  check(gChord && gChord.peak > 0.05, `no chord to cut: peak ${gChord && gChord.peak}`);
+  check(gTail && gTail.rms < 0.004,
+    `the previous race's chord survives the restart: rms ${gTail && gTail.rms}`);
+
+  /* The new race's countdown arrives in the `tail` window; the GO tone the
+     previous race fired just before the restart must not. `pre` is the window
+     where that GO would still be sounding (it is 0.95 s long and lands 0.4 s
+     before the restart), so `pre` silence is the cancel and `tail` audibility
+     is the new race starting cleanly. Measured on the soloed layer rather
+     than inferred from the mix: a stale GO and a live count are the same
+     instrument and the mix cannot tell them apart. */
+  const rStartPre = gated.find(r => r.name === 'restart' && r.layer === 'start' && r.window === 'pre');
+  const rStartTail = gated.find(r => r.name === 'restart' && r.layer === 'start' && r.window === 'tail');
+  check(rStartPre && rStartPre.rms < 0.004,
+    `the previous race's start tone survives the restart: rms ${rStartPre && rStartPre.rms}`);
+  check(rStartTail && rStartTail.peak > 0.1,
+    `the new race's count is missing: peak ${rStartTail && rStartTail.peak}`);
+  /* And the new race's car is what the tail window is hearing, not the old
+     chord — if the two were the same signal this whole pair would pass
+     vacuously. */
+  check(m('restart', 'tail').rms > rQuiet.rms * 20,
+    `restart tail is not the new race: ${m('restart', 'tail').rms} vs quiet ${rQuiet.rms}`);
+
   /* ---- the whole thing at once ---------------------------------------- */
   const all = m('everything');
   check(all.peak < 0.95, `worst case has no headroom: peak ${all.peak}`);
@@ -839,7 +1078,9 @@ await (async () => {
     console.log(`  ✓ ${mix.length} mix windows + ${layers.length} layer windows: ` +
       'no clipping, nothing silent, brightness tracks rpm and load,\n' +
       '    tyres and gravel gated on slip and surface, wind on speed, impacts scale\n' +
-      '    and weigh, surf tracks distance and side, gulls stay sparse, worst case clean');
+      '    and weigh, surf tracks distance and side, gulls stay sparse, worst case clean,\n' +
+      '    settle silences the world without swallowing the flag or the card, restart cuts\n' +
+      '    the old chord and brings the world back');
   }
 })();
 
