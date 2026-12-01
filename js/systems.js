@@ -13,6 +13,10 @@
 const D2R = Math.PI / 180;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+// Seconds for an instrument needle to walk from its frozen reading back to the
+// truth after a blockage clears. Real instruments are damped; a snap would be
+// as wrong as the freeze itself.
+const RECOVER_T = 3;
 
 // What can break, and how often in real life (mean hours between failures).
 // The random-failure rate multiplies these; at 1 they are realistic, which
@@ -45,6 +49,8 @@ export class Systems {
     this.compass = fm.out.heading || 0; this.compassRate = 0;
     this.tanks = null; this.lastFuel = fm.fuel;
     this.trapPitot = null; this.trapStatic = null;
+    // no blockage is mid-recovery after a restart or an airport change
+    this.recPitot = null; this.recStatic = null;
     this.oilLeft = 1; this.seized = false; this.badMag = Math.random() < 0.5 ? 1 : 2;
     this.variation = 0;
     this.events = [];
@@ -53,7 +59,9 @@ export class Systems {
   }
 
   fail(name) { if (FAILURES[name] && !this.failed[name]) { this.failed[name] = true; this.events.push(name); } }
-  repair() { this.failed = {}; this.oilLeft = 1; this.seized = false; this.fm.fx.trimOffset = 0; this.trapPitot = this.trapStatic = null; }
+  // Clearing a fault does not snap the needles: the trap is released in update(),
+  // which starts the damped walk back to the real pressure.
+  repair() { this.failed = {}; this.oilLeft = 1; this.seized = false; this.fm.fx.trimOffset = 0; }
   // align the heading gyro with the compass, as a pilot does every quarter of an hour
   syncHeading() { this.hdgErr = wrap(this.compass - (this.fm.out.heading - this.variation)); }
 
@@ -90,10 +98,36 @@ export class Systems {
     if (wet > 0.05 && band > 0 && !(sw.pitotHeat && this.powered)) this.pitotIce = Math.min(1.2, this.pitotIce + wet * band * dt / 60);
     else this.pitotIce = Math.max(0, this.pitotIce - dt * (sw.pitotHeat && this.powered ? 0.05 : wx.oat > 1 ? 0.02 : 0));
     const pitotBlocked = F.pitot || this.pitotIce >= 1;
-    if (pitotBlocked && !this.trapPitot) this.trapPitot = o.staticP + o.dynP;       // ram inlet and drain both sealed: the pressure is trapped
-    if (!pitotBlocked) this.trapPitot = null;
-    if (F.static && !this.trapStatic) this.trapStatic = { p: o.staticP, alt: o.altInd };
-    if (!F.static) this.trapStatic = null;
+    if (pitotBlocked) {
+      // A fresh block seals the live pressure; one that re-engages while the
+      // needle is still walking back seals the pressure it is currently showing,
+      // so the indicator never jumps. Either way, the block supersedes recovery.
+      if (!this.trapPitot) {
+        const chamberStatic = this.trapStatic ? this.trapStatic.p : o.staticP;
+        this.trapPitot = this.recPitot ? chamberStatic + 0.5 * 1.225 * this.ind.ias * this.ind.ias : o.staticP + o.dynP;
+      }
+      this.recPitot = null;
+    } else {
+      if (this.trapPitot !== null) this.recPitot = { t: 0, from: this.ind.ias };   // the ice breaks loose: bleed back over a few seconds
+      this.trapPitot = null;
+    }
+    if (F.static) {
+      if (!this.trapStatic) {
+        if (this.recStatic) {
+          // Re-blocked mid-recovery: rebuild the chamber from what every needle
+          // is showing. Static comes from inverting the altimeter law at the
+          // displayed altitude, and total adds the displayed dynamic pressure, so
+          // altimeter, VSI and airspeed indicator all stay exactly where they are.
+          const pShown = fm.kollsman * Math.pow(1 - 0.0065 * this.ind.altInd / 288.15, 1 / 0.190263);
+          this.trapStatic = { p: pShown, alt: this.ind.altInd };
+          if (this.trapPitot === null) this.trapPitot = pShown + 0.5 * 1.225 * this.ind.ias * this.ind.ias;
+        } else this.trapStatic = { p: o.staticP, alt: o.altInd };
+      }
+      this.recStatic = null;
+    } else {
+      if (this.trapStatic) this.recStatic = { t: 0, fromAlt: this.ind.altInd, fromVs: this.ind.vsInd };
+      this.trapStatic = null;
+    }
 
     // ---- carburettor ice (carburetted engines only): worst in mild, humid air at low power
     let power = 1, rough = 0;
@@ -116,7 +150,7 @@ export class Systems {
     if (this.oilLeft <= 0 && o.firing && !this.seized) { this.seizeT = (this.seizeT || 0) + dt * (0.3 + fm.ctl.throttle); if (this.seizeT > 150) { this.seized = true; this.events.push('seized'); } }
     if (F.engine || this.seized || fed <= 0) cut = true;
     if (F.partial) { power *= 0.55; rough = Math.max(rough, 0.3); }
-    if (this.ice > 0.3) rough = Math.max(rough, 0.1 * this.ice);                   // ice on the blades sheds unevenly
+    if (this.ice > 0.15) rough = Math.max(rough, 0.15 * this.ice);                 // ice on the prop blades sheds unevenly: a rough engine that worsens with the accretion
     fx.cut = cut; fx.power = power; fx.rough = rough;
 
     // ---- electrics: alternator, battery, loads
@@ -185,12 +219,34 @@ export class Systems {
     }
 
     // ---- what the panel shows
+    // A pitot blockage seals total pressure, so the airspeed indicator keeps
+    // comparing that frozen total against the live static: in a climb it winds
+    // upward like an altimeter. A static blockage instead seals the static line,
+    // which freezes the altimeter and zeroes the VSI; the airspeed indicator
+    // shares its own static chamber and is fed true dynamic pressure, so it keeps
+    // flying correctly. With both blocked the indicated difference never changes.
     const ind = this.ind;
-    const staticP = this.trapStatic ? this.trapStatic.p : o.staticP;
     const total = this.trapPitot !== null ? this.trapPitot : o.staticP + o.dynP;
-    ind.ias = Math.sqrt(2 * Math.max(0, total - staticP) / 1.225);
-    ind.altInd = this.trapStatic ? this.trapStatic.alt : o.altInd;
-    ind.vsInd = this.trapStatic ? 0 : o.vsInd;
+    const staticForAirspeed = this.trapStatic ? this.trapStatic.p : o.staticP;
+    const rawIas = Math.sqrt(2 * Math.max(0, total - staticForAirspeed) / 1.225);
+    const rawAlt = this.trapStatic ? this.trapStatic.alt : o.altInd;
+    const rawVs = this.trapStatic ? 0 : o.vsInd;
+    // A blockage that has just cleared leaves the needle displaced: ease it back
+    // to the truth over RECOVER_T seconds instead of letting it jump, and keep no
+    // frozen pressure around once the walk is done.
+    if (this.recPitot) {
+      const r = this.recPitot; r.t += dt;
+      const s = Math.min(1, r.t / RECOVER_T), e = s * s * (3 - 2 * s);
+      ind.ias = r.from + (rawIas - r.from) * e;
+      if (s >= 1) this.recPitot = null;
+    } else ind.ias = rawIas;
+    if (this.recStatic) {
+      const r = this.recStatic; r.t += dt;
+      const s = Math.min(1, r.t / RECOVER_T), e = s * s * (3 - 2 * s);
+      ind.altInd = r.fromAlt + (rawAlt - r.fromAlt) * e;
+      ind.vsInd = r.fromVs + (rawVs - r.fromVs) * e;
+      if (s >= 1) this.recStatic = null;
+    } else { ind.altInd = rawAlt; ind.vsInd = rawVs; }
     ind.pitch = o.pitch + this.attErr[0]; ind.roll = o.roll + this.attErr[1];
     ind.heading = ((mh + this.hdgErr) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
     ind.compass = (this.compass % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);

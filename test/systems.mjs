@@ -30,10 +30,8 @@ function flying({ ias = 95, alt = 1500, heading = 0, throttle = 0.65 } = {}) {
   row('Speed lost to severe ice at the same power', v0 - fm.out.ias / KT, 24, 'kt', 14);
   check('Still holding altitude at 80 % power with a full load of ice', fm.out.alt > 1450);
   check('Unheated pitot freezes over', sys.trapPitot !== null);
-  // blocked pitot: indicated airspeed now rises in a climb, like an altimeter
-  const i0 = sys.ind.ias / KT; ap.alt += 300; fm.ctl.throttle = 1;
-  run(60, { ...clear, oat: -7, lwc: 0 });
-  check('Blocked airspeed indicator reads higher as you climb', sys.ind.ias / KT > i0 + 5 || fm.out.alt < ap.alt - 250, `${i0.toFixed(0)} -> ${(sys.ind.ias / KT).toFixed(0)} kt indicated, true ${(fm.out.ias / KT).toFixed(0)}`);
+  // What the frozen airspeed indicator does in a climb, and how it recovers once
+  // the blockage clears, is exercised on a clean airframe in test/instruments.mjs.
 }
 {
   // stall speed with a full load of ice, measured the same way as the handbook check
