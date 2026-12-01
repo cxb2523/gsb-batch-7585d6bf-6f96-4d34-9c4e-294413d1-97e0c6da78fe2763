@@ -13,7 +13,7 @@ class LoadSong{
 		}else if(resolution === "lowest"){
 			this.imgScale = 0.25
 		}
-		
+
 		loader.changePage("loadsong", true)
 		var loadingText = document.getElementById("loading-text")
 		loadingText.appendChild(document.createTextNode(strings.loading))
@@ -23,6 +23,12 @@ class LoadSong{
 			cancel.appendChild(document.createTextNode(strings.cancel))
 			cancel.setAttribute("alt", strings.cancel)
 		}
+		// Loading session state. A session is created by every run() and is
+		// invalidated by clean(), cancelLoad() or by a newer LoadSong run.
+		this.cleaned = false
+		this.cancelled = false
+		this.cancelRequested = false
+		this.sessionId = 0
 		this.run()
 		pageEvents.send("load-song", {
 			selectedSong: selectedSong,
@@ -32,6 +38,14 @@ class LoadSong{
 		})
 	}
 	run(){
+		// Monotonic session id shared by all LoadSong instances: starting a new
+		// load (song switch) makes every previous run's captured session stale.
+		LoadSong.sessionSeq = (LoadSong.sessionSeq || 0) + 1
+		LoadSong.currentSessionId = LoadSong.sessionSeq
+		this.sessionId = LoadSong.sessionSeq
+		this.cleaned = false
+		this.cancelled = false
+		var session = this.sessionId
 		var song = this.selectedSong
 		var id = song.folder
 		var songObj
@@ -56,11 +70,11 @@ class LoadSong{
 			}
 		}
 		this.songObj = songObj
-		
+
 		song.songBg = this.randInt(1, 5)
 		song.songStage = this.randInt(1, 3)
 		song.donBg = this.randInt(1, 6)
-		
+
 		if(song.songSkin && song.songSkin.name){
 			var imgLoad = []
 			for(var type in song.songSkin){
@@ -105,25 +119,37 @@ class LoadSong{
 				}
 				let promise = pageEvents.load(img)
 				this.addPromise(promise.then(() => {
-					return this.scaleImg(img, filename, prefix, force)
-				}), songObj.custom ? filename + ".png" : skinBase + filename + ".png")
+					if(!this.sessionValid(session)){
+						return
+					}
+					return this.scaleImg(img, filename, prefix, force, session)
+				}), songObj.custom ? filename + ".png" : skinBase + filename + ".png", session)
 				if(songObj.custom){
 					this.addPromise(song.songSkin[filename + ".png"].blob().then(blob => {
+						if(!this.sessionValid(session)){
+							return
+						}
 						img.src = URL.createObjectURL(blob)
-					}), song.songSkin[filename + ".png"].url)
+					}), song.songSkin[filename + ".png"].url, session)
 				}else{
 					img.src = skinBase + filename + ".png"
 				}
 			}
 		}
-		this.loadSongBg(id)
-		
+		this.loadSongBg(id, session)
+
 		if(songObj.sound && songObj.sound.buffer){
 			songObj.sound.gain = snd.musicGain
 		}else if(songObj.music !== "muted"){
 			this.addPromise(snd.musicGain.load(songObj.music).then(sound => {
+				if(!this.sessionValid(session)){
+					// Stale decode: never attach it to the song and release the
+					// buffer so the old task leaves neither sound nor memory.
+					this.discardSound(sound)
+					return
+				}
 				songObj.sound = sound
-			}), songObj.music.url)
+			}), songObj.music.url, session)
 		}
 		var chart = songObj.chart
 		if(chart && chart.separateDiff){
@@ -132,15 +158,21 @@ class LoadSong{
 		}
 		if(chart){
 			this.addPromise(chart.read(song.type === "tja" ? "sjis" : "").then(data => {
+				if(!this.sessionValid(session)){
+					return
+				}
 				this.songData = data.replace(/\0/g, "").split("\n")
-			}), chart.url)
+			}), chart.url, session)
 		}else{
 			this.songData = ""
 		}
 		if(songObj.lyricsFile && !songObj.lyricsData && !this.multiplayer && (!this.touchEnabled || this.autoPlayEnabled) && settings.getItem("showLyrics")){
 			this.addPromise(songObj.lyricsFile.read().then(data => {
+				if(!this.sessionValid(session)){
+					return
+				}
 				songObj.lyricsData = data
-			}, () => {}), songObj.lyricsFile.url)
+			}, () => {}), songObj.lyricsFile.url, session)
 		}
 		if(this.touchEnabled && !assets.image["touch_drum"]){
 			let img = document.createElement("img")
@@ -149,26 +181,51 @@ class LoadSong{
 			}
 			var url = gameConfig.assets_baseurl + "img/touch_drum.png"
 			this.addPromise(pageEvents.load(img).then(() => {
-				return this.scaleImg(img, "touch_drum", "")
-			}), url)
+				if(!this.sessionValid(session)){
+					return
+				}
+				return this.scaleImg(img, "touch_drum", "", false, session)
+			}), url, session)
 			img.src = url
 		}
 		if(songObj.volume && songObj.volume !== 1){
 			this.promises.push(new Promise(resolve => setTimeout(resolve, 500)))
 		}
 		Promise.all(this.promises).then(() => {
-			if(!this.error){
+			if(this.sessionValid(session) && !this.error){
 				this.setupMultiplayer()
 			}
 		})
 	}
-	addPromise(promise, url){
+	// Whether the session captured by an async callback is still the active
+	// load for this LoadSong instance and for the whole page.
+	sessionValid(session){
+		return !!session &&
+			!this.cleaned &&
+			!this.cancelled &&
+			this.sessionId === session &&
+			LoadSong.currentSessionId === session
+	}
+	discardSound(sound){
+		if(sound && typeof sound.clean === "function"){
+			try{
+				sound.clean()
+			}catch(e){}
+		}
+	}
+	addPromise(promise, url, session){
 		this.promises.push(promise.catch(response => {
-			this.errorMsg(response, url)
+			// A rejection from a superseded session is stale result data:
+			// discard it so an old failure cannot open an error screen over
+			// the new load.
+			if(session != null && !this.sessionValid(session)){
+				return Promise.resolve()
+			}
+			this.errorMsg(response, url, session)
 			return Promise.resolve()
 		}))
 	}
-	errorMsg(error, url){
+	errorMsg(error, url, session){
 		if(!this.error){
 			if(url){
 				error = (Array.isArray(error) ? error[0] + ": " : (error ? error + ": " : "")) + url
@@ -180,7 +237,13 @@ class LoadSong{
 				title += " (" + this.selectedSong.originalTitle + ")"
 			}
 			assets.sounds["v_start"].stop()
+			var errorSession = session != null ? session : this.sessionId
 			setTimeout(() => {
+				// The load may have been superseded while the error dialog was
+				// deferred; only return to the song select for this session.
+				if(!this.sessionValid(errorSession)){
+					return
+				}
 				this.clean()
 				new SongSelect(false, false, this.touchEnabled, null, {
 					name: "loadSongError",
@@ -192,7 +255,7 @@ class LoadSong{
 		}
 		this.error = true
 	}
-	loadSongBg(){
+	loadSongBg(id, session){
 		var filenames = []
 		if(this.selectedSong.songBg !== null){
 			filenames.push("bg_song_" + this.selectedSong.songBg)
@@ -219,14 +282,17 @@ class LoadSong{
 					}
 					var url = gameConfig.assets_baseurl + "img/" + filenameAb + ".png"
 					this.addPromise(pageEvents.load(img).then(() => {
-						return this.scaleImg(img, filenameAb, "", force)
-					}), url)
+						if(!this.sessionValid(session)){
+							return
+						}
+						return this.scaleImg(img, filenameAb, "", force, session)
+					}), url, session)
 					img.src = url
 				}
 			}
 		}
 	}
-	scaleImg(img, filename, prefix, force){
+	scaleImg(img, filename, prefix, force, session){
 		return new Promise((resolve, reject) => {
 			var scale = this.imgScale
 			if(force && scale > 0.5){
@@ -243,7 +309,9 @@ class LoadSong{
 				var saveScaled = url => {
 					let img2 = document.createElement("img")
 					pageEvents.load(img2).then(() => {
-						assets.image[prefix + filename] = img2
+						if(this.sessionValid(session)){
+							assets.image[prefix + filename] = img2
+						}
 						resolve()
 					}, reject)
 					img2.src = url
@@ -256,7 +324,9 @@ class LoadSong{
 					saveScaled(canvas.toDataURL())
 				}
 			}else{
-				assets.image[prefix + filename] = img
+				if(this.sessionValid(session)){
+					assets.image[prefix + filename] = img
+				}
 				resolve()
 			}
 		})
@@ -266,22 +336,28 @@ class LoadSong{
 	}
 	setupMultiplayer(){
 		var song = this.selectedSong
-		
+		var session = this.sessionId
+
 		if(this.multiplayer){
 			var loadingText = document.getElementsByClassName("loading-text")[0]
 			loadingText.firstChild.data = strings.waitingForP2
 			loadingText.setAttribute("alt", strings.waitingForP2)
-			
+
 			this.cancelButton = document.getElementById("p2-cancel-button")
 			this.cancelButton.style.display = "inline-block"
 			pageEvents.add(this.cancelButton, ["mousedown", "touchstart"], this.cancelLoad.bind(this))
-			
+
 			this.song2Data = this.songData
 			this.selectedSong2 = song
 			pageEvents.add(p2, "message", event => {
+				// After cancel/clean/switch the waiting session is dead: late
+				// gameload/gamestart messages must never start a game.
+				if((event.type === "gameload" || event.type === "gamestart") && !this.sessionValid(session)){
+					return
+				}
 				if(event.type === "gameload"){
 					this.cancelButton.style.display = ""
-					
+
 					if(event.value.diff === song.difficulty){
 						this.startMultiplayer()
 					}else{
@@ -296,8 +372,14 @@ class LoadSong{
 							this.startMultiplayer()
 						}else{
 							chart[chartDiff].read(song.type === "tja" ? "sjis" : "").then(data => {
+								if(!this.sessionValid(session)){
+									return
+								}
 								this.song2Data = data.replace(/\0/g, "").split("\n")
 							}, () => {}).then(() => {
+								if(!this.sessionValid(session)){
+									return
+								}
 								this.startMultiplayer()
 							})
 						}
@@ -327,6 +409,9 @@ class LoadSong{
 		}
 	}
 	startMultiplayer(repeat){
+		if(!this.sessionValid(this.sessionId)){
+			return
+		}
 		if(document.hasFocus()){
 			p2.send("gamestart")
 		}else{
@@ -335,6 +420,9 @@ class LoadSong{
 				pageEvents.send("load-song-unfocused")
 			}
 			setTimeout(() => {
+				if(!this.sessionValid(this.sessionId)){
+					return
+				}
 				this.startMultiplayer(true)
 			}, 100)
 		}
@@ -347,12 +435,33 @@ class LoadSong{
 		}else{
 			event.preventDefault()
 		}
+		// Ignore repeated activation; the session is invalidated once.
+		if(this.cancelRequested || !this.sessionValid(this.sessionId)){
+			return
+		}
+		this.cancelRequested = true
+		// Invalidate the waiting session immediately so gameload/gamestart
+		// arriving after "leave" are dropped by the message handler.
+		this.cancelled = true
+		this.sessionId = null
 		p2.send("leave")
 		assets.sounds["se_don"].play()
+		if(assets.sounds["v_start"] && typeof assets.sounds["v_start"].stop === "function"){
+			assets.sounds["v_start"].stop()
+		}
 		this.cancelButton.style.pointerEvents = "none"
 		pageEvents.send("load-song-cancel")
 	}
 	clean(){
+		// Invalidate the current session first: every pending callback that
+		// captured an id will now fail sessionValid() and discard its result.
+		this.cleaned = true
+		this.cancelled = true
+		this.sessionId = null
+		// Stop the load voice cue if it is still sounding.
+		if(assets.sounds["v_start"] && typeof assets.sounds["v_start"].stop === "function"){
+			assets.sounds["v_start"].stop()
+		}
 		delete this.promises
 		delete this.songObj
 		pageEvents.remove(p2, "message")

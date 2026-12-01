@@ -122,7 +122,7 @@ class Sound{
 		this.gain = gain
 		this.buffer = buffer
 		this.soundBuffer = gain.soundBuffer
-		this.duration = buffer.duration
+		this.duration = buffer ? buffer.duration : 0
 		this.timeouts = new Set()
 		this.sources = new Set()
 	}
@@ -156,6 +156,11 @@ class Sound{
 		})
 	}
 	playLoop(time, absolute, seek1, seek2, until){
+		// Buffer was released by clean(): ignore instead of starting a source
+		// (and never create the loop interval for a released sound).
+		if(!this.buffer){
+			return
+		}
 		time = this.convertTime(time, absolute)
 		seek1 = seek1 || 0
 		if(typeof seek2 === "undefined"){
@@ -183,6 +188,10 @@ class Sound{
 		}
 	}
 	play(time, absolute, seek, until){
+		// Released buffers must never be played again; safely ignore the call.
+		if(!this.buffer){
+			return
+		}
 		time = this.convertTime(time, absolute)
 		var source = this.soundBuffer.createSource(this)
 		seek = seek || 0
@@ -223,6 +232,10 @@ class Sound{
 		}
 	}
 	resume(time, absolute){
+		// A released sound has no buffer to resume; ignore safely.
+		if(!this.buffer){
+			return
+		}
 		if(this.cfg){
 			if(this.loop){
 				this.playLoop(time, absolute, this.cfg.pauseSeek, this.loop.seek, this.loop.until)
@@ -232,6 +245,23 @@ class Sound{
 		}
 	}
 	clean(){
+		if(!this.buffer){
+			return
+		}
+		// Stop everything still sounding from this Sound so a stale load cannot
+		// leave audio playing after its buffer is released.
+		this.stop()
+		if(this.loop && this.loop.interval){
+			clearInterval(this.loop.interval)
+		}
+		this.loop = null
+		this.clearTimeouts()
+		this.sources.forEach(source => {
+			try{
+				source.onended = null
+			}catch(e){}
+		})
+		this.sources.clear()
 		delete this.buffer
 	}
 }
