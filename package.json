@@ -1,0 +1,45 @@
+{
+    "name": "@alleninstitute/vis",
+    "type": "module",
+    "packageManager": "pnpm@11.21.0",
+    "devEngines": {
+        "runtime": {
+            "name": "node",
+            "version": "24.22.1",
+            "onFail": "warn"
+        }
+    },
+    "scripts": {
+        "build": "pnpm -r run --no-bail build",
+        "dev": "pnpm -r --parallel run dev",
+        "test": "pnpm -r run --no-bail test:ci",
+        "coverage": "pnpm -r run coverage",
+        "typecheck": "pnpm -r --no-bail run typecheck",
+        "fmt": "oxfmt",
+        "fmt:check": "oxfmt --check",
+        "lint": "oxlint --fix",
+        "lint:check": "oxlint",
+        "check": "oxfmt --check && oxlint",
+        "check:fix": "oxfmt && oxlint --fix",
+        "changelog": "pnpm -r run changelog"
+    },
+    "devDependencies": {
+        "oxfmt": "0.78.0",
+        "@astrojs/compiler-rs": "0.5.3",
+        "oxlint": "1.89.0",
+        "@parcel/packager-ts": "2.16.4",
+        "@parcel/transformer-typescript-types": "2.16.4",
+        "@vitest/coverage-istanbul": "4.1.1",
+        "buffer": "6.0.3",
+        "git-cliff": "2.14.2",
+        "lefthook": "2.2.2",
+        "parcel": "2.16.4",
+        "process": "0.11.10",
+        "typescript": "6.0.3",
+        "vitest": "4.1.1"
+    },
+    "volta": {
+        "node": "24.22.1",
+        "pnpm": "11.21.0"
+    }
+}
