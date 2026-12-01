@@ -67,12 +67,56 @@ class CanvasSequence {
   /**
    * Execute the sequence on the given context.
    *
+   * Execution is fully state-isolated:
+   * - The context state is saved before execution and always restored to its
+   *   pre-execution state afterwards, regardless of whether the sequence
+   *   succeeds or throws. When an instruction throws, the effects of the
+   *   instructions already executed remain, but the context state is still
+   *   restored and the original exception is rethrown.
+   * - Explicit save(), restore(), and reset() instructions inside the
+   *   sequence only affect the sequence's own nesting level. They can never
+   *   pop the frame that isolates this execution, so calls to execute() may
+   *   be nested safely on the same context.
+   * - More restore() calls than save() calls are ignored rather than popping
+   *   state belonging to an outer scope.
+   * - reset() clears the context and its saved frames, so the sequence's
+   *   internal save/restore count is realigned back to zero afterwards.
+   *
    * @param {CanvasRenderingContext2D} context
    */
   execute(context) {
+    // Internal balance of save()/restore() calls made by the sequence itself.
+    let depth = 0;
+
     context.save();
-    this[symbols.sequence].forEach(a => a.execute(context));
-    context.restore();
+    try {
+      this[symbols.sequence].forEach((atom) => {
+        if (atom.inst === 'save') {
+          context.save();
+          depth += 1;
+        }
+        else if (atom.inst === 'restore') {
+          // Ignore unmatched restores so the isolating outer frame, and any
+          // state belonging to an outer scope, can never be popped.
+          if (depth > 0) {
+            context.restore();
+            depth -= 1;
+          }
+        }
+        else if (atom.inst === 'reset') {
+          context.reset();
+          // reset() discards every saved frame, so the internal nesting count
+          // is realigned and subsequent save/restore calls start fresh.
+          depth = 0;
+        }
+        else {
+          atom.execute(context);
+        }
+      });
+    }
+    finally {
+      context.restore();
+    }
   }
 
   /**

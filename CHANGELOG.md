@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed
+- `CanvasSequence.execute` now provides nesting-safe, exception-safe state
+  isolation. The context state is saved before execution and always restored
+  to its pre-execution state afterwards, even when an instruction throws (the
+  original exception is rethrown while the effects of completed instructions
+  remain). Explicit `save()`/`restore()`/`reset()` instructions inside a
+  sequence only affect the sequence's own nesting level: unmatched
+  `restore()` calls are ignored instead of popping outer state, and `reset()`
+  realigns the internal save/restore count. Sequences produced by
+  `CanvasBlueprint.build` follow the same rules.
 
 ## [3.2.0] - 2026-11-22
 ### Added

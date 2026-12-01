@@ -60,16 +60,19 @@ describe('CanvasBlueprint', () => {
       return bp;
     }
 
-    function createContext() {
+    function createContext(overrides = {}) {
       return {
         'save': jest.fn(),
         'restore': jest.fn(),
+        'reset': jest.fn(),
         'fillRect': jest.fn(),
         'moveTo': jest.fn(),
         'lineWidth': 1,
         'font': '16px serif',
+        'fillStyle': 'black',
         'fillText': jest.fn(),
         'strokeText': jest.fn(),
+        ...overrides,
       };
     }
 
@@ -186,6 +189,60 @@ describe('CanvasBlueprint', () => {
 
       // Then
       expect(ctx.fillRect).toHaveBeenLastCalledWith('x', 'y', 30, 40);
+    });
+
+    test('built sequence isolates state like any CanvasSequence', () => {
+      // Given
+      const bp = new CanvasBlueprint();
+      bp.restore(); // excess restore
+      bp.fillStyle = '{color}';
+      bp.restore(); // another excess restore
+      const ctx = createContext();
+
+      // When
+      bp.build({ 'color': 'red' }).execute(ctx);
+
+      // Then: excess restores were ignored, only the isolating pair remains.
+      expect(ctx.save).toHaveBeenCalledTimes(1);
+      expect(ctx.restore).toHaveBeenCalledTimes(1);
+      expect(ctx.fillStyle).toBe('red');
+    });
+
+    test('built sequence realigns its save/restore count after reset', () => {
+      // Given
+      const bp = new CanvasBlueprint();
+      bp.save();
+      bp.reset();
+      bp.save();
+      bp.restore();
+      bp.restore(); // unmatched after the realignment
+      const ctx = createContext();
+
+      // When
+      bp.build().execute(ctx);
+
+      // Then
+      expect(ctx.reset).toHaveBeenCalledTimes(1);
+      expect(ctx.save).toHaveBeenCalledTimes(3); // outer + pre-reset + post-reset
+      expect(ctx.restore).toHaveBeenCalledTimes(2); // matched post-reset + outer
+    });
+
+    test('built sequence restores context and rethrows on an exception', () => {
+      // Given
+      const bp = new CanvasBlueprint();
+      bp.fillStyle = '{color}';
+      const error = new Error('boom');
+      const ctx = createContext({
+        'moveTo': jest.fn(() => { throw error; }),
+      });
+      bp.moveTo(0, 0); // throws when executed
+
+      // Then
+      expect(() => bp.build({ 'color': 'red' }).execute(ctx)).toThrow(error);
+      expect(ctx.save).toHaveBeenCalledTimes(1);
+      expect(ctx.restore).toHaveBeenCalledTimes(1);
+      // The effect of the instruction executed before the throw remains.
+      expect(ctx.fillStyle).toBe('red');
     });
   });
 
