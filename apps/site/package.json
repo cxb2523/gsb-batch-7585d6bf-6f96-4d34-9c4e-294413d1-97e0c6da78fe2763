@@ -1,0 +1,29 @@
+{
+  "name": "@pixi-marrow/site",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The docs site of pixi-marrow: short pages and live previews.",
+  "type": "module",
+  "scripts": {
+    "rigs": "node scripts/copy-rigs.mjs",
+    "dev": "pnpm rigs && astro dev --port 5179",
+    "build": "pnpm rigs && pnpm typecheck && astro build",
+    "preview": "astro preview --port 5179",
+    "lab": "pnpm build && node scripts/lab-serve.mjs",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@astrojs/mdx": "^8.1.5",
+    "@astrojs/sitemap": "^3.7.5",
+    "animejs": "4.5.0",
+    "astro": "^7.4.11",
+    "gsap": "^3.15.1",
+    "pixi-marrow": "workspace:*",
+    "pixi-reels": "4.4.0",
+    "pixi-silk": "^1.0.2",
+    "pixi.js": "^8.23.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}

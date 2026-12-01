@@ -1,0 +1,28 @@
+---
+layout: ../layouts/Docs.astro
+title: Changelog
+description: What each version of pixi-marrow changed, and what waits for the next release. The build makes this page from the changelog and the changesets of the repo.
+---
+
+import Changelog from '../components/Changelog.astro';
+
+pixi-marrow is before version 1.0. Its versions are `0.x`, on the npm tag `latest`. The first two were `0.1.0-next.N`, on the tag `next`. This page lists what each one changed. The build reads it from `packages/pixi-marrow/CHANGELOG.md` in the repo.
+
+## What can change before 1.0
+
+A minor version before 1.0 can change or remove an API. This is what the repo says about the versions before 1.0:
+
+- A minor version can break code. The changelog lists such changes under the words "Breaking changes".
+- Only the newest version on npm gets fixes. Before 1.0 that is the newest `0.x` version.
+
+Install a fixed version when a game must not change under you: `npm install pixi-marrow@0.2.0`.
+
+## Not released yet
+
+These changes are on the `main` branch and wait for the next release. The docs of this site describe `main`, so they can name an API that the newest version on npm lacks.
+
+<Changelog part="waiting" />
+
+## Released versions
+
+<Changelog part="released" />

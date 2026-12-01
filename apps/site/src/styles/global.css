@@ -1,0 +1,1198 @@
+/*
+ * The look of the pixi-silk site in plain CSS: zinc surfaces, one accent hue, large tight
+ * headings and dark code. The site is dark only, as its previews are.
+ */
+:root {
+    color-scheme: dark;
+    --background: 240 10% 3.9%;
+    --foreground: 0 0% 98%;
+    --card: 240 7% 7%;
+    --muted: 240 4% 14%;
+    --muted-foreground: 240 5% 67%;
+    --accent: 240 4% 13%;
+    --border: 240 4% 15.5%;
+    /* the one hue: fills and outlines, and a lighter step of it for text */
+    --marrow: 14 90% 62%;
+    --marrow-text: 18 96% 72%;
+    --code-bg: 240 7% 8.5%;
+    --code-border: 240 4% 17%;
+    --radius: 0.75rem;
+    --font-sans: "Inter", ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    border: 0 solid hsl(var(--border));
+}
+
+html {
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+figure,
+ul,
+ol,
+pre {
+    margin: 0;
+}
+
+a {
+    color: inherit;
+    text-decoration: none;
+}
+
+button {
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+code,
+pre {
+    font-family: var(--font-mono);
+}
+
+::selection {
+    background: hsl(var(--marrow) / 0.3);
+}
+
+:focus-visible {
+    outline: 2px solid hsl(var(--marrow));
+    outline-offset: 2px;
+}
+
+.skip-link {
+    position: fixed;
+    left: 1rem;
+    top: 1rem;
+    z-index: 50;
+    border-radius: 0.4rem;
+    background: hsl(var(--background));
+    padding: 0.5rem 0.75rem;
+}
+.skip-link:not(:focus) {
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    padding: 0;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.container-page {
+    margin-inline: auto;
+    width: 100%;
+    max-width: 1240px;
+    padding-inline: 1.5rem;
+}
+@media (max-width: 480px) {
+    .container-page {
+        padding-inline: 1rem;
+    }
+}
+
+/* ---------------------------------------------------------------------- type scale */
+
+.eyebrow {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.4;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: hsl(var(--marrow-text));
+}
+.display-1 {
+    font-size: clamp(2.5rem, 1.2rem + 4.6vw, 4.6rem);
+    font-weight: 750;
+    line-height: 1.02;
+    letter-spacing: -0.045em;
+    text-wrap: balance;
+}
+.display-3 {
+    font-size: clamp(1.9rem, 1.4rem + 1.4vw, 2.5rem);
+    font-weight: 750;
+    line-height: 1.08;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+}
+.lead {
+    font-size: 1.125rem;
+    line-height: 1.65;
+    color: hsl(var(--muted-foreground));
+    text-wrap: pretty;
+}
+.marrow-text {
+    background: linear-gradient(100deg, #ffd60a 0%, #ff9f0a 35%, #ff375f 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+
+/* ---------------------------------------------------------------------- navigation */
+
+.nav {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    border-bottom-width: 1px;
+    background: hsl(var(--background) / 0.78);
+    -webkit-backdrop-filter: saturate(1.6) blur(14px);
+    backdrop-filter: saturate(1.6) blur(14px);
+}
+.nav-row {
+    display: flex;
+    height: 3.5rem;
+    align-items: center;
+    gap: 0.25rem;
+}
+.nav-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+.nav-mark {
+    width: 1.5rem;
+    height: 1.5rem;
+    flex-shrink: 0;
+}
+/* the version links to the package on npm */
+.nav-version {
+    margin: 0 1rem 0 0.5rem;
+    border: 1px solid hsl(var(--border));
+    border-radius: 0.35rem;
+    padding: 0.05rem 0.4rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.6;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+    transition:
+        color 0.15s,
+        border-color 0.15s;
+}
+.nav-version:hover {
+    border-color: hsl(var(--muted-foreground) / 0.5);
+    color: hsl(var(--foreground));
+}
+/* the parts of the docs are tabs, and the one the page belongs to is underlined */
+.nav-links {
+    display: flex;
+    height: 100%;
+    min-width: 0;
+    flex: 1;
+    align-items: stretch;
+}
+.nav-links a {
+    position: relative;
+    display: flex;
+    align-items: center;
+    padding-inline: 0.65rem;
+    font-size: 0.875rem;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+    transition: color 0.15s;
+}
+.nav-links a:hover,
+.nav-links a[aria-current="page"] {
+    color: hsl(var(--foreground));
+}
+.nav-links a[aria-current="page"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0.65rem 0;
+    height: 2px;
+    border-radius: 2px;
+    background: hsl(var(--marrow));
+}
+/* the tools open pages of their own, so they stand apart, with an icon each */
+.nav-tools {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+    margin-right: 0.5rem;
+    border-right: 1px solid hsl(var(--border));
+    padding-right: 0.5rem;
+}
+.nav-tools a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    border-radius: 0.4rem;
+    padding: 0.4rem 0.6rem;
+    font-size: 0.875rem;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+    transition:
+        color 0.15s,
+        background-color 0.15s;
+}
+.nav-tools a:hover {
+    background: hsl(var(--accent));
+    color: hsl(var(--foreground));
+}
+.nav-tools svg {
+    width: 0.95rem;
+    height: 0.95rem;
+}
+.nav-icon {
+    display: inline-flex;
+    width: 2.25rem;
+    height: 2.25rem;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 0.4rem;
+    padding: 0;
+    background: none;
+    color: hsl(var(--muted-foreground));
+    cursor: pointer;
+}
+.nav-icon:hover {
+    background: hsl(var(--accent));
+    color: hsl(var(--foreground));
+}
+.nav-icon svg {
+    width: 1rem;
+    height: 1rem;
+}
+.nav-menu-button svg {
+    width: 1.15rem;
+    height: 1.15rem;
+}
+/*
+ * A browser drops a whole rule when one selector of it is unknown, and an older one knows no
+ * :popover-open. So each selector that names it has a rule of its own. The script of the bar
+ * marks it with data-menu-open in every browser, and opens the menu by .is-open where it has to.
+ */
+.nav-menu-button,
+.nav-menu-close {
+    display: none;
+}
+.nav[data-menu-open] .nav-menu-open {
+    display: none;
+}
+.nav[data-menu-open] .nav-menu-close {
+    display: block;
+}
+.nav:has(.nav-menu:popover-open) .nav-menu-open {
+    display: none;
+}
+.nav:has(.nav-menu:popover-open) .nav-menu-close {
+    display: block;
+}
+/*
+ * On a phone the parts and the tools move into a menu that opens under the bar. It is hidden
+ * until it opens. Without popovers it is fixed below the bar, whose blur makes it the box of
+ * the menu: the menu still lies right under it.
+ */
+.nav-menu {
+    display: none;
+    position: fixed;
+    inset: 3.5rem 0 auto;
+    width: auto;
+    max-height: calc(100dvh - 3.5rem);
+    margin: 0;
+    overflow-y: auto;
+    border: 0;
+    border-bottom: 1px solid hsl(var(--border));
+    padding: 0.25rem 0 1rem;
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
+}
+.nav-menu.is-open {
+    display: block;
+}
+.nav-menu:popover-open {
+    display: block;
+}
+.nav-menu::backdrop {
+    top: 3.5rem;
+    background: hsl(240 10% 2% / 0.6);
+}
+.nav-menu ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.nav-menu-label {
+    margin: 0.9rem 0 0.25rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: hsl(var(--muted-foreground));
+}
+.nav-menu a {
+    display: grid;
+    gap: 0.1rem;
+    margin-inline: -0.75rem;
+    border-radius: 0.5rem;
+    padding: 0.55rem 0.75rem;
+}
+.nav-menu a:hover,
+.nav-menu a[aria-current="page"] {
+    background: hsl(var(--accent));
+}
+.nav-menu-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+[aria-current="page"] > .nav-menu-title {
+    color: hsl(var(--marrow-text));
+}
+.nav-menu-note {
+    font-size: 0.8125rem;
+    color: hsl(var(--muted-foreground));
+}
+@media (max-width: 959px) {
+    .nav-links,
+    .nav-tools {
+        display: none;
+    }
+    .nav-repo {
+        margin-left: auto;
+    }
+    .nav-menu-button {
+        display: inline-flex;
+    }
+}
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.footer {
+    margin-top: 6rem;
+    border-top-width: 1px;
+    padding-block: 1.5rem;
+    font-size: 0.75rem;
+    color: hsl(var(--muted-foreground));
+}
+.footer-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+/* ---------------------------------------------------------------------- buttons and cards */
+
+.btn {
+    display: inline-flex;
+    height: 2.6rem;
+    align-items: center;
+    gap: 0.45rem;
+    border-radius: 0.6rem;
+    padding-inline: 1.15rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    transition: opacity 0.15s;
+}
+.btn-primary {
+    background: hsl(var(--foreground));
+    color: hsl(var(--background));
+}
+.btn-primary:hover {
+    opacity: 0.88;
+}
+.btn svg {
+    width: 0.875rem;
+    height: 0.875rem;
+}
+
+.copy-cmd {
+    display: inline-flex;
+    max-width: 100%;
+    height: 2.6rem;
+    align-items: center;
+    gap: 0.75rem;
+    border-width: 1px;
+    border-radius: 0.6rem;
+    background: hsl(var(--card));
+    padding-inline: 1rem;
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+}
+.copy-cmd code {
+    /* a command wider than the screen ends with dots. The button still copies all of it */
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+@media (max-width: 420px) {
+    .copy-cmd {
+        gap: 0.5rem;
+        padding-inline: 0.75rem;
+        font-size: 0.78rem;
+    }
+}
+@media (max-width: 360px) {
+    .copy-cmd {
+        gap: 0.4rem;
+        padding-inline: 0.6rem;
+        font-size: 0.72rem;
+    }
+    .copy-cmd span:first-child {
+        display: none;
+    }
+}
+.copy-cmd span:first-child,
+.copy-cmd span:last-child {
+    color: hsl(var(--muted-foreground));
+}
+.copy-cmd:hover span:last-child {
+    color: hsl(var(--foreground));
+}
+
+.card-link {
+    display: block;
+    border-width: 1px;
+    border-radius: var(--radius);
+    background: hsl(var(--card));
+    padding: 1.1rem 1.25rem;
+    transition: border-color 0.15s;
+}
+.card-link:hover {
+    border-color: hsl(var(--foreground) / 0.28);
+}
+.card-link strong {
+    display: block;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+}
+.card-link span {
+    display: block;
+    margin-top: 0.3rem;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: hsl(var(--muted-foreground));
+}
+.card-label {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: hsl(var(--muted-foreground));
+}
+
+/* ---------------------------------------------------------------------- previews */
+
+/* a diagram draws its shapes in an SVG that keeps the shape of its view box */
+.diagram-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    font-family: var(--font-sans);
+}
+/* on a phone a row of lanes stands one under the other: the page keeps that height before the diagram loads.
+   The width matches PHONE_QUERY of src/diagrams/layout.ts */
+@media (max-width: 640px) {
+    .diagram-svg[data-phone] {
+        aspect-ratio: var(--phone-ratio);
+    }
+}
+/* the drawings name their fonts loosely; they take the fonts of the site */
+.diagram-svg text {
+    font-family: var(--font-sans);
+}
+.diagram-svg text[font-family*="mono"] {
+    font-family: var(--font-mono);
+}
+
+/* the line under a drawing: what happens now, as subtitles do, and the buttons that pause it and slow it down */
+.diagram-strip {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.4rem;
+    border-top-width: 1px;
+    padding: 0.6rem 0.6rem 0.6rem 0.9rem;
+}
+.diagram-say {
+    flex: 1;
+    min-width: 0;
+    /* two lines are kept, so that the page does not jump as the line changes */
+    min-height: calc(2 * 1.5em);
+    margin: 0;
+    padding-top: 0.2rem;
+    font-size: 14px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    color: hsl(var(--foreground));
+    text-wrap: pretty;
+}
+@media (max-width: 640px) {
+    .diagram-say {
+        min-height: calc(3 * 1.5em);
+        font-size: 13.5px;
+    }
+}
+.diagram-tone {
+    font-weight: 600;
+}
+.diagram-tone-first {
+    color: #7cb8ff;
+}
+.diagram-tone-second {
+    color: #ffa070;
+}
+.diagram-tone-result {
+    color: #ffffff;
+}
+.diagram-button {
+    display: inline-flex;
+    width: 2rem;
+    height: 2rem;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-width: 1px;
+    border-radius: 0.45rem;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: hsl(var(--muted-foreground));
+    transition:
+        color 0.15s,
+        background-color 0.15s;
+}
+.diagram-button:hover {
+    background: hsl(var(--accent));
+    color: hsl(var(--foreground));
+}
+.diagram-button svg {
+    width: 0.85rem;
+    height: 0.85rem;
+    fill: currentColor;
+    stroke: currentColor;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.diagram-speed {
+    width: 2.6rem;
+}
+[data-still] > .diagram-button {
+    display: none;
+}
+.diagram-icon-play,
+.diagram-button[aria-pressed="true"] .diagram-icon-pause {
+    display: none;
+}
+.diagram-button[aria-pressed="true"] .diagram-icon-play {
+    display: block;
+}
+/* a paused diagram says so with its button */
+.diagram-button[aria-pressed="true"] {
+    border-color: hsl(var(--marrow) / 0.7);
+    background: hsl(var(--marrow) / 0.14);
+    color: hsl(var(--foreground));
+}
+
+.preview {
+    margin: 2rem 0;
+}
+/* A grid item is as wide as its content at least. The canvas would hold its track at the width it
+   was created with, and the preview could never shrink on a narrow screen. */
+.preview {
+    min-width: 0;
+}
+.preview-frame {
+    overflow: hidden;
+    border-width: 1px;
+    border-radius: var(--radius);
+    background: hsl(var(--card));
+}
+.preview-canvas {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.8125rem;
+    color: hsl(var(--muted-foreground));
+}
+.preview-canvas canvas {
+    display: block;
+}
+/* a message in place of the canvas, with a button to start again */
+.preview-canvas p {
+    margin: 0 1rem 0.75rem;
+    text-align: center;
+}
+.preview-canvas:has(p) {
+    flex-direction: column;
+}
+.preview-canvas button {
+    height: 1.9rem;
+    border-width: 1px;
+    border-radius: 0.45rem;
+    padding-inline: 0.8rem;
+    color: hsl(var(--foreground));
+}
+.preview-canvas button:hover {
+    background: hsl(var(--accent));
+}
+
+/*
+ * The panel under the canvas: one row per thing to pick. The labels share the first column and
+ * the choices the second, so a row is a pair of cells of one grid.
+ */
+.preview-panel {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.5rem 0.9rem;
+    align-content: start;
+    /* a row is one control high. The rows are counted before they arrive, so the page does not jump */
+    min-height: calc(var(--rows, 3) * 2.35rem + 0.9rem);
+    border-top-width: 1px;
+    padding: 0.7rem 0.8rem;
+    font-size: 12.5px;
+}
+.preview-panel:empty {
+    display: none;
+}
+.preview-row {
+    display: contents;
+}
+.preview-row[hidden] {
+    display: none;
+}
+.preview-label {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1.85rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: hsl(var(--muted-foreground));
+}
+.preview-panel button {
+    max-width: 100%;
+    height: 1.85rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+    transition:
+        background-color 0.15s,
+        color 0.15s,
+        border-color 0.15s;
+}
+.preview-panel button:hover {
+    color: hsl(var(--foreground));
+}
+.preview-panel button:focus-visible {
+    position: relative;
+    z-index: 1;
+}
+
+/* one out of few: joined buttons, the picked one filled */
+.preview-segments {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    /* the borders of two neighbours lie on each other */
+    padding: 0 0 1px 1px;
+}
+.preview-segments button {
+    margin: 0 0 -1px -1px;
+    border-width: 1px;
+    padding-inline: 0.85rem;
+}
+.preview-segments button:first-child {
+    border-radius: 0.45rem 0 0 0.45rem;
+}
+.preview-segments button:last-child {
+    border-radius: 0 0.45rem 0.45rem 0;
+}
+.preview-segments button:hover {
+    background: hsl(var(--accent));
+}
+.preview-segments button[aria-checked="true"] {
+    border-color: hsl(var(--foreground));
+    background: hsl(var(--foreground));
+    color: hsl(var(--background));
+    font-weight: 600;
+}
+
+/* one out of many: chips that wrap in their own column, the playing one marked */
+.preview-chips {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+.preview-chips button {
+    border-width: 1px;
+    /* the radius of the joined buttons: no button of the site is a pill */
+    border-radius: 0.45rem;
+    padding-inline: 0.75rem;
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+.preview-chips button:hover {
+    background: hsl(var(--accent));
+}
+.preview-chips button[aria-checked="true"] {
+    border-color: hsl(var(--marrow) / 0.7);
+    background: hsl(var(--marrow) / 0.14);
+    color: hsl(var(--foreground));
+}
+.preview-chips button[aria-checked="true"]::before {
+    content: "";
+    display: inline-block;
+    margin-right: 0.4rem;
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 999px;
+    background: hsl(var(--marrow));
+    vertical-align: 0.05rem;
+}
+
+/* on or off: a switch with its name */
+.preview-switches {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 0.35rem 1.1rem;
+}
+.preview-switches button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    border-radius: 0.3rem;
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+.preview-switches button::before {
+    content: "";
+    width: 1.75rem;
+    height: 1rem;
+    flex-shrink: 0;
+    border-radius: 999px;
+    /* the knob is a dot of the background, at the left while the switch is off */
+    background:
+        radial-gradient(circle at 0.5rem 50%, hsl(var(--foreground)) 0.33rem, transparent 0.36rem), hsl(var(--muted));
+    box-shadow: inset 0 0 0 1px hsl(var(--border));
+    transition: background-color 0.15s;
+}
+.preview-switches button[aria-checked="true"] {
+    color: hsl(var(--foreground));
+}
+.preview-switches button[aria-checked="true"]::before {
+    background:
+        radial-gradient(circle at 1.25rem 50%, hsl(var(--background)) 0.33rem, transparent 0.36rem), hsl(var(--marrow));
+    box-shadow: none;
+}
+
+/* a line of text that keeps its width, whatever its digits are */
+.preview-readout {
+    min-width: 0;
+    overflow: hidden;
+}
+.preview-readout span {
+    display: block;
+    /* the width keeps the line still on a wide screen; on a narrow one it wraps instead of being cut */
+    max-width: 100%;
+    overflow: hidden;
+    padding-block: 0.4rem;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    color: hsl(var(--foreground) / 0.84);
+}
+.preview figcaption {
+    margin-top: 0.7rem;
+    padding-inline: 0.25rem;
+    font-size: 14px;
+    line-height: 1.6;
+    color: hsl(var(--muted-foreground));
+}
+
+/* ---------------------------------------------------------------------- home */
+
+/* the landing: the bee on the page itself, and beside it a line, the code that draws it, and a way to the docs */
+body:has(.landing) {
+    display: flex;
+    flex-direction: column;
+}
+body:has(.landing) > .footer {
+    margin-top: 0;
+}
+main:has(> .landing) {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+}
+.landing {
+    display: grid;
+    flex: 1 0 auto;
+    grid-template-areas: "head" "bee" "code" "actions";
+    /* one column as wide as the page, which no line of code or command widens */
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    gap: 1.5rem;
+    padding-block: 2.5rem 3rem;
+}
+.landing-head {
+    grid-area: head;
+}
+.landing-title {
+    font-size: clamp(1.75rem, 4vw, 2.75rem);
+    font-weight: 750;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+}
+.landing-lead {
+    margin-top: 0.75rem;
+    color: hsl(var(--muted-foreground));
+}
+.landing-bee {
+    position: relative;
+    grid-area: bee;
+    height: 320px;
+}
+.landing-bee canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+}
+/* the line that stands in the box where the bee did not load */
+.landing-bee-note {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    text-align: center;
+    font-size: 0.9rem;
+    color: hsl(var(--muted-foreground));
+}
+.landing-code {
+    grid-area: code;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid hsl(var(--code-border));
+    border-radius: var(--radius);
+    background: hsl(var(--code-bg));
+}
+.landing-code pre {
+    overflow-x: auto;
+    padding: 1.25rem 1.5rem;
+    font-size: 13px;
+    line-height: 1.7;
+}
+.landing-actions {
+    display: flex;
+    grid-area: actions;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+@media (min-width: 960px) {
+    .landing {
+        grid-template-areas: "bee head" "bee code" "bee actions";
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        column-gap: 3rem;
+    }
+    .landing-bee {
+        height: auto;
+        min-height: 460px;
+    }
+}
+@media (max-width: 640px) {
+    .landing-code pre {
+        padding: 1rem;
+        font-size: 11.5px;
+    }
+}
+
+/* ---------------------------------------------------------------------- docs layout */
+
+.docs {
+    display: grid;
+    gap: 1.5rem 3rem;
+    padding-top: 1.5rem;
+}
+.docs-side {
+    /* on a narrow screen the bar at the top lists the pages, and the guide by its first step */
+    display: none;
+}
+.docs-side .eyebrow {
+    margin-bottom: 1.25rem;
+}
+.docs-side nav {
+    font-size: 0.875rem;
+}
+.docs-side-part > div:last-child {
+    border-left-width: 1px;
+}
+.docs-side nav a.docs-side-back {
+    margin: 0 0 1.5rem;
+    border: 0;
+    padding-left: 0;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.docs-side-part + .docs-side-part {
+    margin-top: 1.75rem;
+}
+.docs-side nav a {
+    display: block;
+    margin-left: -1px;
+    border-left-width: 1px;
+    border-color: transparent;
+    padding: 5px 0 5px 0.875rem;
+    line-height: 1.375;
+    color: hsl(var(--muted-foreground));
+    transition: color 0.15s;
+}
+.docs-side nav a:hover {
+    color: hsl(var(--foreground));
+}
+.docs-side nav a[aria-current="page"] {
+    border-color: hsl(var(--marrow));
+    font-weight: 500;
+    color: hsl(var(--foreground));
+}
+.docs-toc {
+    display: none;
+}
+.docs-article {
+    min-width: 0;
+    max-width: 46rem;
+    padding-bottom: 1.5rem;
+}
+.docs-header {
+    margin-bottom: 2rem;
+}
+/* the pages of the part, for a screen too narrow for the side bar */
+.docs-part {
+    margin-top: 1.25rem;
+    border-width: 1px;
+    border-radius: 0.6rem;
+    padding: 0.6rem 0.85rem;
+    font-size: 0.9rem;
+}
+.docs-part summary {
+    cursor: pointer;
+    color: hsl(var(--muted-foreground));
+}
+.docs-part ol {
+    margin: 0.5rem 0 0.2rem;
+    padding-left: 1.4rem;
+    line-height: 1.9;
+}
+.docs-part li a[aria-current="page"] {
+    font-weight: 600;
+    color: hsl(var(--marrow-text));
+}
+.docs-header .display-3 {
+    margin-top: 0.75rem;
+}
+.docs-header .lead {
+    margin-top: 1rem;
+}
+@media (min-width: 768px) {
+    .docs {
+        grid-template-columns: 216px minmax(0, 1fr);
+        padding-top: 0;
+    }
+    .docs-part {
+        display: none;
+    }
+    .docs-side {
+        position: sticky;
+        top: 3.5rem;
+        display: block;
+        align-self: start;
+        /* a list longer than the window scrolls by itself, not with the page */
+        max-height: calc(100vh - 3.5rem);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        padding-block: 2.5rem;
+    }
+    .docs-article {
+        padding-top: 2.5rem;
+    }
+}
+@media (min-width: 1200px) {
+    .docs {
+        grid-template-columns: 216px minmax(0, 1fr) 196px;
+    }
+    .docs-toc {
+        position: sticky;
+        top: 3.5rem;
+        display: block;
+        align-self: start;
+        max-height: calc(100vh - 3.5rem);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        padding-block: 2.5rem;
+        font-size: 13px;
+    }
+    .docs-toc ul {
+        margin-top: 0.75rem;
+        border-left-width: 1px;
+        padding: 0;
+        list-style: none;
+    }
+    .docs-toc a {
+        display: block;
+        padding: 0.25rem 0 0.25rem 0.75rem;
+        line-height: 1.375;
+        color: hsl(var(--muted-foreground));
+    }
+    .docs-toc a:hover {
+        color: hsl(var(--foreground));
+    }
+}
+.pager {
+    display: grid;
+    gap: 0.75rem;
+    margin-top: 4rem;
+    border-top-width: 1px;
+    padding-top: 2rem;
+}
+@media (min-width: 640px) {
+    .pager {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .pager a[rel="next"] {
+        grid-column: 2;
+        text-align: right;
+    }
+}
+.pager strong {
+    margin-top: 0.35rem;
+}
+
+/* ---------------------------------------------------------------------- docs prose */
+
+.prose-docs {
+    line-height: 1.72;
+}
+.prose-docs h2 {
+    margin: 3rem 0 0.9rem;
+    font-size: 1.55rem;
+    font-weight: 750;
+    line-height: 1.2;
+    letter-spacing: -0.03em;
+    scroll-margin-top: 5rem;
+}
+.prose-docs h3 {
+    margin: 2.2rem 0 0.6rem;
+    font-size: 1.15rem;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    scroll-margin-top: 5rem;
+}
+.prose-docs p,
+.prose-docs ul,
+.prose-docs ol {
+    margin: 1rem 0;
+    color: hsl(var(--foreground) / 0.84);
+}
+.prose-docs ul,
+.prose-docs ol {
+    padding-left: 1.4rem;
+}
+.prose-docs li {
+    margin: 0.3rem 0;
+}
+.prose-docs li::marker {
+    color: hsl(var(--muted-foreground));
+}
+.prose-docs p a,
+.prose-docs li a,
+.prose-docs td a {
+    font-weight: 500;
+    color: hsl(var(--foreground));
+    text-decoration: underline;
+    text-decoration-color: hsl(var(--marrow) / 0.5);
+    text-underline-offset: 4px;
+}
+.prose-docs p a:hover,
+.prose-docs li a:hover,
+.prose-docs td a:hover {
+    text-decoration-color: hsl(var(--marrow));
+}
+.prose-docs strong {
+    font-weight: 650;
+    color: hsl(var(--foreground));
+}
+.prose-docs :not(pre) > code {
+    border-radius: 0.35rem;
+    background: hsl(var(--muted));
+    padding: 0.12rem 0.38rem;
+    font-size: 0.84em;
+    overflow-wrap: break-word;
+}
+.prose-docs pre {
+    margin: 1.25rem 0;
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid hsl(var(--code-border));
+    border-radius: 0.6rem;
+    padding: 0.95rem 1.1rem;
+    font-size: 13px;
+    line-height: 1.7;
+}
+/* Shiki writes the background of its theme inline on the block. The token of the site wins */
+.astro-code {
+    /* biome-ignore lint/complexity/noImportantStyles: an inline style can only be beaten this way */
+    background-color: hsl(var(--code-bg)) !important;
+}
+.prose-docs table {
+    display: block;
+    margin: 1.4rem 0;
+    width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+.prose-docs th {
+    border-bottom-width: 1px;
+    padding: 0.5rem 1rem 0.5rem 0;
+    text-align: left;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.prose-docs td {
+    border-bottom: 1px solid hsl(var(--border) / 0.7);
+    padding: 0.55rem 1rem 0.55rem 0;
+    vertical-align: top;
+    color: hsl(var(--foreground) / 0.84);
+}

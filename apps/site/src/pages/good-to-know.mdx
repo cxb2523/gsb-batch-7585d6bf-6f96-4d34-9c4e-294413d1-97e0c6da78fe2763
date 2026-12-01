@@ -1,0 +1,103 @@
+---
+layout: ../layouts/Docs.astro
+title: Good to know
+description: What the runtime does on its own, what it was tested with, its limits, and what the official runtime has that pixi-marrow does not.
+---
+
+import Snippet from '../components/Snippet.astro';
+import facts from '../../../../scripts/facts.json';
+import source from '../snippets/good-to-know.ts?raw';
+
+## What is automatic
+
+- **Skeletons share draw calls.** The runtime batches skeletons of up to {facts.batch.autoVertices} vertices: 200 instances of a small rig draw in one call. A Pixi object between two skeletons in the draw order ends a batch. So keep skeletons next to each other in the display list.
+- **A skeleton at rest costs close to nothing.** When its animation ended, or it never played one, no timeline runs and the runtime uploads nothing. It wakes with the next `play`. This holds for skeletons of Spine 4.1, 4.2 and 4.3, on one track or on several.
+- **Less overdraw, once you pass outlines.** Outlines are off by default. Write the outlines of an atlas at build time with `pixi-marrow outlines`, and pass the file as `outlines`. The runtime then skips a region without a visible pixel, and a slot behind the opaque part of a later slot. The picture stays the same. [Performance](/performance/#less-overdraw-with-outlines) shows the steps.
+
+Two things end the rest of a skeleton. A skeleton with physics constraints simulates until a step changes nothing in its physics. In the batched mode, a parent that moves or fades makes the runtime write the vertices of a resting skeleton again. [Performance caveats](/performance/caveats/#a-parent-that-moves-or-fades) shows the fix.
+
+## Render mode
+
+<Snippet source={source} regions="import render-mode" />
+
+`renderMode` is `auto` by default. The runtime then batches a skeleton of up to {facts.batch.autoVertices} vertices, and gives a larger one meshes of its own. `mesh` and `batched` force one mode. `stats.renderMode` names the mode in use.
+
+In both modes the CPU places the vertices. Only `skinning: 'gpu'` moves that work to the vertex shader, and only in the mesh mode. `batched` falls back to meshes on a device that cannot sample the atlas pages of the skeleton in one draw.
+
+## Physics
+
+<Snippet source={source} regions="physics" />
+
+`physics` is the official mode: `update`, `pose`, `reset` or `none`. Physics does not follow the Pixi position by itself. Tell it with `physicsTranslate` and `physicsRotate`. A skeleton with physics constraints simulates until a step changes nothing in its physics. An update of more than 10 seconds starts the physics again, as `resetPhysics` does.
+
+## Why is it slow
+
+<Snippet source={source} regions="report" />
+
+The report lists what the runtime decided for this instance and why: draw calls, blend ranges, clipping, physics and more. [Performance](/performance/#the-perf-report) explains every row, and [Performance caveats](/performance/caveats/) every cause.
+
+## Compatibility
+
+"Tested" means that a check of the repository runs on it. "Expected" means that nothing known prevents it, and no check runs on it.
+
+| What | Tested | Expected | Not supported |
+|---|---|---|---|
+| Spine export | 4.1.17 and 4.1.20, 4.2.22 and 4.2.43, 4.3.75-beta, each as `.json` and `.skel` | Other exports of 4.1, 4.2 and 4.3 | 3.8, 4.0 and older |
+| pixi.js | {facts.floor.pixi} | Later versions of 8 from {facts.floor.pixiShort} | Below {facts.floor.pixiShort}, and version 7 |
+| Renderer | WebGL2, WebGPU and WebGL1 | | Canvas. On WebGL1, `skinning: 'gpu'` and instancing |
+| Browser | Chrome, on a desktop | Safari, Firefox and browsers on phones | Browsers without WebGL |
+| Node, for `pixi-marrow/core`, `bake`, `optimize` and the command line tool | {facts.floor.node} and 24 | Versions between and later | Below {facts.floor.node} |
+
+The parity suite compares the poses with the official `spine-core` of each version, on every fixture. The fixtures of 4.3 all come from one beta export, 4.3.75-beta. The pixel check compares the picture with the official Pixi runtime in headless Chrome, on WebGL2, WebGL1 and WebGPU. It runs on a developer machine and not in CI.
+
+The runtime solves every constraint: IK, transform, path, physics and sliders. Clipping works.
+
+Pixi uses WebGL1 where a browser has no WebGL2. The batched mode, the mesh mode with `skinning: 'cpu'` and clipping draw there. `skinning: 'gpu'` and instancing need WebGL2 or WebGPU: on WebGL1 they draw no skeleton, and the console warns once. On Canvas no skeleton draws. The rest of the game goes on, and the console warns once: `pixi-marrow: this renderer draws no skeleton. Use WebGL2 or WebGPU.`
+
+## Limits
+
+- A batch samples up to {facts.batch.pages} atlas pages, and one draw of the mesh mode up to {facts.mesh.pages}. More pages cost more draw calls.
+- A skeleton has at most 32,767 bones and 32,767 slots.
+- An `update` takes a finite number of seconds. `update(Infinity)` throws.
+- On a skeleton of Spine 4.1 or 4.2, track 0 never adds. Put an additive animation on track 1 or higher.
+- On a skeleton of Spine 4.3, a track that changes its animation faster than its mix time costs more with each change. [Mix and queue](/guide/mix/#what-a-mix-costs) says why.
+- The runtime plays skeletons. To edit them, use the Spine editor.
+- On WebGL1, `skinning: 'gpu'` and instancing draw nothing, clip masks included. The runtime does not change them to `skinning: 'cpu'` by itself. Set `skinning: 'cpu'` when `app.renderer.context.webGLVersion` is 1.
+- On a WebGL1 device without the extension `OES_element_index_uint`, a batch or a mesh of more than 65535 vertices draws nothing. The console warns once.
+- The pixel check of WebGL1 runs in headless Chrome on a desktop. The old phones that use WebGL1 in the field are not measured.
+- The numbers for speed come from one desktop machine. The only phone measured so far is a Galaxy A05, for the idle cache. See [Performance caveats](/performance/caveats/#budgets-by-device-class).
+- The licence is the Spine Runtimes License, as for the official runtimes. Each user of a product built on it needs a Spine Editor licence of their own.
+
+## Not in pixi-marrow
+
+The official Pixi runtime has these, and pixi-marrow does not. Each line says what to use.
+
+| Missing | Use this |
+|---|---|
+| A scale at load time, the `scale` option | Scale the container. [Size and units](/guide/size/) shows how. |
+| A bounds provider, the `boundsProvider` option | `getBounds()` measures what the skeleton draws. Measure the setup pose once, as [Size and units](/guide/size/) shows. |
+| Hit tests against bounding box attachments | Set a `hitArea` on the container. `pixi-marrow/core` gives the data of the attachments. |
+| Listeners on one track entry | Listen on the display object. Each listener gets the `Track` of the event. |
+| `Track.duration` | `hero.info.animations` lists the length of each animation. |
+| A read of the track that plays now | Keep the `Track` that `play` returned. |
+| An API for constraints, such as the mix of an IK constraint | None. `hero.engine` is not stable. |
+| Skins and attachments built in code from textures | `skins` combines the skins of the export. `attach` puts a Pixi object into a slot. |
+| The `darkTint` option | Leave it out. A slot with a dark tint draws with it. |
+
+The names differ too. `play` is the official `setAnimation`, `queue` is `addAnimation`, `attach` is `addSlotObject`, and `skin` is `setSkinByName`.
+
+## ESM and bundlers
+
+The package is ESM only. It has no CommonJS build and no single-file build for a script tag. So a game needs a bundler such as Vite, Rollup, webpack or esbuild, or a page that loads modules.
+
+The package loads much of its code on demand, with `import()`. That code is the reader of a file format, the pose engine of a Spine version, the mesh mode, clipping and more. A bundler turns each into a chunk of its own. Three things follow:
+
+- The bundle must keep code splitting on. A build that forces one file puts every chunk into it.
+- The chunks load from where the bundle is served. A wrong public path of the bundler breaks the first load of a skeleton.
+- The first skeleton of each kind waits for its chunks. Load the skeletons of a scene before the scene shows.
+
+The package has no side effects and registers nothing with Pixi when a game imports it. `registerMarrowAssets()` is the one call that changes Pixi `Assets`. The package ships no source maps.
+
+## Context loss
+
+A browser can take the WebGL context of a page away and give it back later. pixi-marrow draws no skeleton while the context is lost. When the context is back, the skeletons draw as before, also the ones at rest. The game needs no code for this. The runtime does not watch for a lost device of WebGPU.

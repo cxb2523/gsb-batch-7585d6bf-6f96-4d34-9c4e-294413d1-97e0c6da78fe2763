@@ -1,0 +1,65 @@
+{
+  "everything": {
+    "gzip": 37723
+  },
+  "root (MarrowSpine)": {
+    "gzip": 32745
+  },
+  "core (everything)": {
+    "gzip": 6580
+  },
+  "core (sniffSkeleton)": {
+    "gzip": 1185
+  },
+  "core (importSkeleton)": {
+    "gzip": 1564
+  },
+  "core (importAtlas)": {
+    "gzip": 1509
+  },
+  "core (createPoseEngine)": {
+    "gzip": 186
+  },
+  "optimize (generateNames)": {
+    "gzip": 682
+  },
+  "perf (createProbe)": {
+    "gzip": 1208
+  },
+  "debug (MarrowDebug)": {
+    "gzip": 5165
+  },
+  "bake (bakeAnimation)": {
+    "gzip": 3913
+  },
+  "diagnose (everything)": {
+    "gzip": 14156
+  },
+  "diagnose (diagnoseTree)": {
+    "gzip": 7914
+  },
+  "on demand (reader of 4.1 and 4.2 JSON)": {
+    "gzip": 9079
+  },
+  "on demand (reader of 4.1 and 4.2 binary)": {
+    "gzip": 9285
+  },
+  "on demand (reader of 4.3 JSON)": {
+    "gzip": 8824
+  },
+  "on demand (reader of 4.3 binary)": {
+    "gzip": 8771
+  },
+  "on demand (pose engine of 4.1 and 4.2)": {
+    "gzip": 32544
+  },
+  "on demand (pose engine of 4.3)": {
+    "gzip": 34342
+  },
+  "on demand (mesh mode)": {
+    "gzip": 18233
+  },
+  "on demand (clipping)": {
+    "gzip": 7592
+  }
+}

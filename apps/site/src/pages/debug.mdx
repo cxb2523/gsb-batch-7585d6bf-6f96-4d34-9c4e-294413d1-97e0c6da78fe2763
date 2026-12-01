@@ -1,0 +1,44 @@
+---
+layout: ../layouts/Docs.astro
+title: Debug overlays
+description: See the bones, the shapes, the clipping and the overdraw of a skeleton.
+---
+
+import Preview from '../components/Preview.astro';
+import Snippet from '../components/Snippet.astro';
+import source from '../previews/debug.ts?raw';
+import more from '../snippets/debug.ts?raw';
+
+<Preview name="debug" height={430} caption="The bee of the slot game Bzzz with its debug overlays. Use the overdraw switch to see where the GPU paints a pixel more than once." />
+
+## Install
+
+The overlays draw with [pixi-silk](https://pixi-silk.schmooky.dev), an optional peer. Install it next to `pixi.js` to use `pixi-marrow/debug`. A game that does not import the entry needs neither.
+
+```bash
+npm install pixi-silk
+```
+
+## Turn layers on and off
+
+<Snippet source={more} regions="import" />
+
+<Snippet source={source} regions="overlay" />
+
+`MarrowDebug` adds itself to the skeleton, on top of what it draws, in its space. Lines keep their width on the screen whatever the scale.
+
+<Snippet source={more} regions="layers" />
+
+The layers are `bones`, `origin`, `regions`, `meshHulls`, `meshTriangles`, `boundingBoxes`, `clipping`, `paths`, `points`, `events` and `overdraw`. All but `meshTriangles`, `events` and `overdraw` start on. A change to `layers`, `colors` or `lineWidth` shows with the next render.
+
+The shapes are the ones the official runtime computes, to the bit. The overlay draws again only when the pose or a setting changed, so a skeleton at rest costs one check per frame.
+
+## Overdraw
+
+The `overdraw` layer fills every triangle that the skeleton draws with a color that adds where triangles overlap. Where it is bright, the GPU paints a pixel many times. It shows the triangles after the cuts of overdraw: hidden and covered slots are gone, and tight meshes show their polygons. That layer does not apply clipping.
+
+Use it to check the cuts. With outlines, the bright areas shrink. They do not shrink when the cuts are off, and [Performance caveats](/performance/caveats/#overdraw-cuts-that-are-off) lists what turns them off.
+
+## Remove it
+
+<Snippet source={more} regions="destroy" />

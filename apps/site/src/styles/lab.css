@@ -1,0 +1,235 @@
+/*
+ * The pages of the lab: a canvas over the whole screen, a head over its top, and the result
+ * as a card over the canvas at the end. Made for a phone first.
+ */
+body.lab {
+    min-height: 100dvh;
+    overflow-x: hidden;
+}
+
+.lab-stage {
+    position: fixed;
+    inset: 0;
+}
+.lab-stage canvas {
+    display: block;
+}
+
+.lab-head {
+    position: fixed;
+    inset: 0 0 auto;
+    padding: calc(env(safe-area-inset-top) + 0.9rem) 1rem 1.1rem;
+    background: linear-gradient(hsl(var(--background) / 0.92) 70%, hsl(var(--background) / 0));
+    pointer-events: none;
+}
+.lab-head a {
+    pointer-events: auto;
+}
+
+.lab-back {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: hsl(var(--marrow-text));
+}
+
+.lab-title {
+    margin-top: 0.35rem;
+    font-size: 1.5rem;
+    font-weight: 750;
+    line-height: 1.15;
+    letter-spacing: -0.03em;
+}
+
+.lab-question {
+    margin-top: 0.35rem;
+    max-width: 40rem;
+    font-size: 0.95rem;
+    line-height: 1.5;
+    text-wrap: pretty;
+}
+
+.lab-scene {
+    margin-top: 0.25rem;
+    max-width: 40rem;
+    font-size: 0.85rem;
+    line-height: 1.45;
+    color: hsl(var(--muted-foreground));
+}
+
+.lab-status {
+    margin-top: 0.7rem;
+    max-width: 40rem;
+}
+.lab-status-line {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: hsl(var(--muted-foreground));
+}
+.lab-bar {
+    margin-top: 0.4rem;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: hsl(var(--muted));
+}
+.lab-bar-fill {
+    width: 0;
+    height: 100%;
+    background: hsl(var(--marrow));
+    transition: width 0.3s;
+}
+
+.lab-result:not(:empty) {
+    position: fixed;
+    inset: 0;
+    overflow-y: auto;
+    padding: calc(env(safe-area-inset-top) + 1rem) 1rem calc(env(safe-area-inset-bottom) + 1rem);
+    background: hsl(var(--background) / 0.82);
+}
+
+.lab-card {
+    margin: 0 auto;
+    max-width: 36rem;
+    border-width: 1px;
+    border-radius: var(--radius);
+    background: hsl(var(--card));
+    padding: 1.1rem;
+}
+.lab-card-title {
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+/* the focus comes to the heading by the script, so that a screen reader reads the result next */
+.lab-card-title:focus {
+    outline: none;
+}
+.lab-verdict {
+    margin-top: 0.6rem;
+    font-size: 0.95rem;
+    line-height: 1.5;
+}
+
+.lab-sides {
+    display: grid;
+    gap: 0.5rem;
+    margin-top: 1rem;
+    grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+}
+.lab-side {
+    border-width: 1px;
+    border-radius: 0.6rem;
+    padding: 0.65rem 0.75rem;
+}
+.lab-side-name {
+    font-size: 0.8rem;
+    color: hsl(var(--muted-foreground));
+}
+.lab-side-frame {
+    font-family: var(--font-mono);
+    font-size: 1.35rem;
+    font-weight: 650;
+}
+.lab-side-parts {
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: hsl(var(--muted-foreground));
+}
+
+.lab-note,
+.lab-device {
+    margin-top: 0.75rem;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: hsl(var(--muted-foreground));
+}
+
+.lab-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 1rem;
+}
+.lab-button {
+    display: inline-flex;
+    height: 2.6rem;
+    align-items: center;
+    border-width: 1px;
+    border-radius: 0.6rem;
+    padding-inline: 1rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+.lab-button-main {
+    border-color: transparent;
+    background: hsl(var(--foreground));
+    color: hsl(var(--background));
+}
+
+.lab-text {
+    display: block;
+    margin-top: 1rem;
+    width: 100%;
+    border-width: 1px;
+    border-radius: 0.6rem;
+    background: hsl(var(--code-bg));
+    padding: 0.6rem;
+    color: hsl(var(--foreground));
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    line-height: 1.45;
+    white-space: pre;
+    resize: vertical;
+}
+
+.lab-index {
+    margin: 0 auto;
+    max-width: 44rem;
+    padding: calc(env(safe-area-inset-top) + 1.5rem) 1rem 3rem;
+}
+.lab-tests {
+    display: grid;
+    gap: 0.6rem;
+    margin: 1.4rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+.lab-test {
+    display: block;
+    border-width: 1px;
+    border-radius: var(--radius);
+    background: hsl(var(--card));
+    padding: 1rem 1.1rem;
+}
+.lab-test strong {
+    display: block;
+    font-size: 1.05rem;
+}
+.lab-test span {
+    display: block;
+    margin-top: 0.3rem;
+    font-size: 0.9rem;
+    line-height: 1.45;
+}
+.lab-subtitle {
+    margin-top: 2rem;
+    font-size: 1.1rem;
+    font-weight: 700;
+}
+.lab-settings {
+    margin: 0.6rem 0 0;
+    padding-left: 1.2rem;
+    font-size: 0.9rem;
+    line-height: 1.6;
+}
+.lab-settings code {
+    font-size: 0.82rem;
+    color: hsl(var(--marrow-text));
+}
+.lab-link {
+    color: hsl(var(--marrow-text));
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}

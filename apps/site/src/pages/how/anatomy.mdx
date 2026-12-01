@@ -1,0 +1,61 @@
+---
+layout: ../../layouts/Docs.astro
+title: Anatomy of a skeleton
+description: A Spine skeleton is bones, slots, attachments and an atlas. See each part on a live skeleton, and why the runtime keeps them the way it does.
+---
+
+import Diagram from '../../components/Diagram.astro';
+import Preview from '../../components/Preview.astro';
+
+<Preview name="anatomy" height={440} rows={4} caption="Three symbols of the slot game Bzzz. Pick a view to see one part: the bones, the slots in the order they draw, or the shapes of the images." />
+
+This part of the docs explains, step by step, how a Spine animation becomes a picture. Its previews show the parts of the symbols of the slot game Bzzz, which this site includes. You need no Spine editor to follow it. Each page shows one stage of the work in a live preview.
+
+## Bones
+
+Pick **bones**. The lines are the bones of the skeleton, and they form a tree. Each bone stores where it stands relative to its parent: a position, a rotation, a scale and a shear. The root bone has no parent.
+
+The animator moves bones, not pictures. Turn the root, and the whole tree turns with it. Bend the bone of a wing, and only the wing follows. So an animation is small: the bee of Bzzz has 27 bones, and its idle loop keys 20 rotations, positions and scales of them.
+
+The letter `A` has 3 bones, the coin has 8 and the bee has 27. A bone is cheap, but the runtime computes every bone of a skeleton in every frame that the bone moves.
+
+## Slots
+
+The GPU paints a skeleton one picture at a time. Each picture paints over what is already there:
+
+<Diagram name="anatomy-order" height={210} rows={1} caption="Three pictures painted one after the other. Pick another order and see which one is on top at the end." />
+
+The same three pictures look different in another order, because the last one painted covers the others. That order is the draw order, and its places are the slots.
+
+Now pick **slots** in the preview at the top. The preview builds the bee from the back to the front, one slot at a time. A slot is a place in the draw order that belongs to one bone. It shows at most one image at a time, the attachment, and it has a color and a blend mode.
+
+The order of the slots is the order of drawing. Each slot paints over the ones before it, so the wings come before the body and the eyes after it. An animation can change the attachment of a slot, and that is how the bee turns blurred. It can also change the color of a slot, and that is how the bee dims.
+
+A slot can be empty in the setup pose and get its image from an animation. The closed eyes and the yawn of the bee wait in empty slots. The coin shows one image in its setup pose, and its animations fill its other slots.
+
+Most slots blend normally. The coin has additive slots for its light, which brighten what lies under them. The line under the preview names the blend of each slot that is not normal.
+
+## Attachments
+
+Pick **attachments**. Each outline is the shape of an image, as the idle loop moves it. There are two kinds that draw:
+
+- **A region** is a rectangle cut from the atlas: 4 corners that one bone moves.
+- **A mesh** is a polygon cut into triangles. Each vertex can follow several bones with a weight, so a mesh bends like skin. The bee has 6 meshes with 77 vertices, and a vertex follows up to 3 bones.
+
+A region costs the same however it moves. A mesh costs work per vertex, and a weighted vertex costs work per bone it follows.
+
+Slots can also hold attachments that draw nothing. They are bounding boxes for hit tests, points, paths that other bones follow, and clipping shapes. A clipping shape cuts what draws after it.
+
+## Skins
+
+A skin is a set of attachments by slot and name. A new skin replaces the images and keeps the bones and the animations. A game uses skins for versions of one character or object, such as a gold coin and a silver one. The Bzzz symbols use one skin each. [Skins and slots](/skins-and-slots/) shows how to use several at once.
+
+## The atlas
+
+An atlas holds the images of all attachments on its pages. A region is a rectangle of a page, and a mesh keeps the place of each vertex on it. The Bzzz symbols share one page, `symbols.avif`.
+
+One page matters for speed. The GPU draws everything that uses the same textures in one draw call, so a whole set on one page can draw in one call.
+
+## What pixi-marrow keeps
+
+A loaded skeleton becomes a model of plain tables. The bones are arrays of names, parents and setup values. The slots are arrays of bones, colors and blend modes. Every instance of a skeleton shares that model, its atlas and the code that poses it. An instance keeps only its own pose. That is why a scene can hold many instances of one skeleton.

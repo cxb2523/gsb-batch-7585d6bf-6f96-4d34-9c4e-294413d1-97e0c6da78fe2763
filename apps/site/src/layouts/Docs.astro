@@ -1,0 +1,163 @@
+---
+import type { MarkdownHeading } from 'astro';
+import { apiEntries } from '../lib/api-reference';
+import { docPage, markdownPath } from '../lib/content';
+import { dayInWords, dayOf } from '../lib/git';
+import { PAGES, pagesOf, SECTIONS } from '../lib/site';
+import { modifiedOf } from '../lib/structured';
+import Base from './Base.astro';
+
+interface Props {
+    /** The frontmatter of the MDX page that uses this layout. */
+    frontmatter: { title: string; description: string };
+    headings?: MarkdownHeading[];
+}
+const { frontmatter, headings = [] } = Astro.props;
+const path = Astro.url.pathname;
+const index = PAGES.findIndex((page) => page.href === path);
+const previous = index > 0 ? PAGES[index - 1] : undefined;
+const next = index >= 0 ? PAGES[index + 1] : undefined;
+const sections = headings.filter((heading) => heading.depth === 2);
+const page = index >= 0 ? PAGES[index] : undefined;
+/** When git last saw the source of this page change, and the page as Markdown. */
+const modified = modifiedOf(path);
+const twin = docPage(path) === undefined ? undefined : markdownPath(path);
+/** The API reference has a navigation of its own: its entry points, and the exports of the open one. */
+const api = path.startsWith('/api/') ? apiEntries() : undefined;
+const entry = api?.find((each) => each.href === path);
+---
+
+<Base title={frontmatter.title} description={frontmatter.description} article>
+    <div class="container-page docs">
+        <aside class="docs-side">
+            {api === undefined ? (
+                <nav aria-label="Docs">
+                    {SECTIONS.map((part) => (
+                        <div class="docs-side-part">
+                            <div class="eyebrow">{part}</div>
+                            <div>
+                                {pagesOf(part).map((item) => (
+                                    <a href={item.href} aria-current={item.href === path ? 'page' : undefined}>{item.title}</a>
+                                ))}
+                            </div>
+                        </div>
+                    ))}
+                </nav>
+            ) : (
+                <nav aria-label="API reference">
+                    <a class="docs-side-back" href="/start/">Back to the docs</a>
+                    <div class="docs-side-part">
+                        <div class="eyebrow">API reference</div>
+                        <div>
+                            <a href="/api/" aria-current={path === '/api/' ? 'page' : undefined}>Entry points</a>
+                            {api.map((each) => (
+                                <a href={each.href} aria-current={each.href === path ? 'page' : undefined}><code>{each.name}</code></a>
+                            ))}
+                        </div>
+                    </div>
+                    {entry && (
+                        <div class="docs-side-part">
+                            <div class="eyebrow">Exports</div>
+                            <div>
+                                {entry.symbols.map((symbol) => (
+                                    <a href={`#${symbol.anchor}`}>{symbol.name}</a>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                </nav>
+            )}
+        </aside>
+        <article class="docs-article prose-docs">
+            <header class="docs-header">
+                <div class="eyebrow">{page === undefined ? 'Docs' : page.section === 'Reference' ? 'Reference' : `${page.section}, step ${pagesOf(page.section).indexOf(page) + 1}`}</div>
+                <h1 class="display-3">{frontmatter.title}</h1>
+                <p class="lead">{frontmatter.description}</p>
+                {api && (
+                    <details class="docs-part">
+                        <summary>API reference: {api.length} entry points</summary>
+                        <ol>
+                            <li><a href="/api/" aria-current={path === '/api/' ? 'page' : undefined}>Entry points</a></li>
+                            {api.map((each) => (
+                                <li><a href={each.href} aria-current={each.href === path ? 'page' : undefined}>{each.name}</a></li>
+                            ))}
+                        </ol>
+                    </details>
+                )}
+                {page && api === undefined && (
+                    <details class="docs-part">
+                        <summary>{page.section}: {pagesOf(page.section).length} pages</summary>
+                        <ol>
+                            {pagesOf(page.section).map((item) => (
+                                <li><a href={item.href} aria-current={item.href === path ? 'page' : undefined}>{item.title}</a></li>
+                            ))}
+                        </ol>
+                    </details>
+                )}
+            </header>
+            <slot />
+            <nav aria-label="Previous and next page" class="pager">
+                {previous && (
+                    <a href={previous.href} rel="prev" class="card-link">
+                        <div class="card-label">Previous</div>
+                        <strong>{previous.title}</strong>
+                    </a>
+                )}
+                {next && (
+                    <a href={next.href} rel="next" class="card-link">
+                        <div class="card-label">Next</div>
+                        <strong>{next.title}</strong>
+                    </a>
+                )}
+            </nav>
+            {(modified || twin) && (
+                <footer class="docs-updated">
+                    {modified && (
+                        <span>
+                            Last updated <time datetime={dayOf(modified)}>{dayInWords(modified)}</time>
+                        </span>
+                    )}
+                    {twin && <a href={twin}>This page as Markdown</a>}
+                </footer>
+            )}
+        </article>
+        <aside class="docs-toc">
+            {sections.length > 0 && entry === undefined && (
+                <nav aria-label="On this page">
+                    <div class="card-label">On this page</div>
+                    <ul>
+                        {sections.map((heading) => (
+                            <li><a href={`#${heading.slug}`}>{heading.text}</a></li>
+                        ))}
+                    </ul>
+                </nav>
+            )}
+        </aside>
+    </div>
+</Base>
+
+<script>
+    // a long navigation scrolls by itself, so show the open page in it
+    document.querySelector('.docs-side [aria-current="page"]')?.scrollIntoView({ block: 'nearest' });
+</script>
+
+<style>
+    .docs-updated {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 0.5rem 1.5rem;
+        margin-top: 2rem;
+        border-top-width: 1px;
+        padding-top: 1rem;
+        font-size: 0.8125rem;
+        color: hsl(var(--muted-foreground));
+    }
+    .docs-updated a {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+    }
+    .docs-updated a:hover {
+        color: hsl(var(--foreground));
+    }
+</style>

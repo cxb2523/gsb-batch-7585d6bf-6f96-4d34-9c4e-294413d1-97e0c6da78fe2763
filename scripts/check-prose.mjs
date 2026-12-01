@@ -1,0 +1,406 @@
+#!/usr/bin/env node
+/**
+ * House style for everything people read: docs, JSDoc, READMEs, changesets, comments.
+ *
+ * - Punctuation is plain ASCII. No em or en dashes, ellipsis characters, middle dots, bullets, curly
+ *   quotes, arrows or the multiplication sign: write a period or comma, "to", "1200x900".
+ * - No hype or filler words.
+ * - Docs prose (Markdown outside code, and the library's JSDoc): no semicolons, at most one colon per
+ *   sentence and at most 32 words per sentence. Short sentences, one idea each.
+ * - Markdown and MDX docs, captions of MDX components included, follow ASD-STE100, Simplified
+ *   Technical English, in the STE-flavored mode of the asd-ste100 skill: at most 25 words a
+ *   sentence and 6 sentences a paragraph, no soft phrasal verbs (spin up, kick off) and no action
+ *   frozen into a noun (perform an analysis). The changelog and released changesets keep their history.
+ * - With --advisory it also prints what needs a judgment and does not fail: possible passive
+ *   voice, compound tenses (has shown, had moved), and one action named by several verbs in a file.
+ *
+ * Symbols that are content stay allowed: letters with accents, Greek letters, degree, plus-minus.
+ * A line containing `prose-ignore` is skipped.
+ *
+ * usage: node scripts/check-prose.mjs [--advisory] [files...]   (default: every doc and source file in scope)
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const SCOPE = [
+    'README.md',
+    'AGENTS.md',
+    'SECURITY.md',
+    'docs',
+    '.changeset',
+    '.github',
+    'scripts',
+    'packages/pixi-marrow/src',
+    'packages/pixi-marrow/tests',
+    'packages/pixi-marrow/bin',
+    'packages/pixi-marrow/agent',
+    'packages/pixi-marrow/skills',
+    'packages/pixi-marrow/CHANGELOG.md',
+    'apps/site/src',
+    'apps/site/scripts',
+    'apps/site/astro.config.mjs',
+];
+const SKIP = [/(^|\/)node_modules\//, /(^|\/)dist\//, /^scripts\/check-prose\.mjs$/];
+const EXTENSIONS = new Set(['.md', '.mdx', '.ts', '.mjs', '.js', '.astro', '.css', '.yml']);
+
+/** character -> what to write instead */
+const TYPOGRAPHY = {
+    '\u2014': 'a period, comma or colon (em dash)',
+    '\u2013': 'a hyphen or "to" (en dash)',
+    '\u2026': 'a full sentence, or "..." in code (ellipsis character)',
+    '\u00b7': 'a comma or a new sentence (middle dot)',
+    '\u2022': 'a Markdown or HTML list (bullet)',
+    '\u2018': "' (curly quote)",
+    '\u2019': "' (curly quote)",
+    '\u201c': '" (curly quote)',
+    '\u201d': '" (curly quote)',
+    '\u2192': '"to" (arrow)',
+    '\u2190': 'words (arrow)',
+    '\u2191': 'words (arrow)',
+    '\u2193': 'words (arrow)',
+    '\u21d2': 'words (arrow)',
+    '\u00d7': '"x", as in 1200x900 (multiplication sign)',
+    '\u2248': '"about" (almost equal)',
+    '\u00a0': 'a normal space (no-break space)',
+    '\u202f': 'a normal space (narrow no-break space)',
+    '\u200b': 'nothing (zero-width space)',
+    '\ufeff': 'nothing (byte order mark)',
+};
+
+const HYPE = [
+    'seamless(ly)?',
+    'robust',
+    'leverag(e|es|ed|ing)',
+    'delv(e|es|ing)',
+    'crucial',
+    'effortless(ly)?',
+    'powerful',
+    'elevat(e|es|ing)',
+    'unlock(s|ing)?',
+    'harness(es|ing)?',
+    'empower(s|ing)?',
+    'cutting-edge',
+    'state-of-the-art',
+    'game-?chang(er|ing)',
+    'comprehensive',
+    'meticulous(ly)?',
+    'vibrant',
+    'pivotal',
+    'streamlin(e|es|ed|ing)',
+    'supercharg(e|es|ed|ing)',
+    'blazing(ly)?',
+    'lightning-fast',
+    'stunning',
+    'gorgeous',
+    'beautiful(ly)?',
+    'buttery',
+    'world-class',
+    'best-in-class',
+    'next-level',
+    'revolutionary',
+    'transformative',
+    'boasts?',
+    'tapestry',
+    'testament',
+    'foster(s|ing)?',
+    'bespoke',
+    'utiliz(e|es|ed|ing)',
+    'facilitat(e|es|ed|ing)',
+    'plethora',
+    'myriad',
+    'dive into',
+    'deep dive',
+    "in today's",
+    "whether you're",
+    "it's worth noting",
+    'needless to say',
+    'look no further',
+    'in conclusion',
+    'moreover',
+    'furthermore',
+    'additionally',
+    'simply',
+    'just',
+    'easily',
+    'basically',
+    'actually',
+    'really',
+    'very',
+    'obviously',
+    'of course',
+];
+const HYPE_RE = new RegExp(`\\b(${HYPE.join('|')})\\b`, 'gi');
+const MAX_WORDS = 32;
+
+/*
+ * ASD-STE100 for the Markdown and MDX docs. The patterns follow scripts/ste-lint.py of the
+ * asd-ste100 skill (MIT, github.com/danyuchn/asd-ste100-skill), which applies the structural rules
+ * of the standard without its dictionary.
+ */
+const STE_MAX_WORDS = 25;
+const STE_MAX_SENTENCES = 6;
+const STE_RULES = [
+    [
+        /\b(spin(?:ning|s)? up|spun up|reach(?:ing|es|ed)? out|div(?:e|es|ing|ed) into|dove into|kick(?:ing|s|ed)? off|circl(?:e|es|ing|ed) back|touch(?:ing|es|ed)? base)\b/gi,
+        'soft phrasal verb: use one plain verb (start, contact, read, begin)',
+    ],
+    [
+        /\b(perform|performs|performed|conduct|conducts|conducted|carry out|carries out|carried out)\s+(?:a|an|the)\s+\w+(?:tion|sion|ment|ance|ence|ysis)\b/gi,
+        'an action frozen into a noun: use the verb',
+    ],
+];
+const PARTICIPLES =
+    'given|taken|made|done|found|seen|known|shown|written|built|sent|set|run|read|kept|held|left|put|cut|let|split|spread|begun|become|come|gone|got|gotten|lost|met|paid|said|sold|told|thought|brought|caught|taught|won|drawn|grown|thrown|flown|driven|risen|chosen|broken|spoken|frozen|hidden|forgotten|fallen|understood|stood|stuck|hung|led|fed|bound|spun|slid|lit';
+const STE_ADVISORY = [
+    [
+        new RegExp(
+            `\\b(is|are|was|were|been|being)\\s+(\\w+ed|${PARTICIPLES})\\b(?!\\s+(?:to|for|by)\\s+\\w+ing)`,
+            'gi',
+        ),
+        'possible passive voice: name who acts, unless no one matters',
+    ],
+    [
+        new RegExp(
+            `(?<!\\b(?:may|might|could|should|would|must) )\\b(has|have|had)\\s+(?:been\\s+)?(?:\\w+ed|${PARTICIPLES})\\b`,
+            'gi',
+        ),
+        'compound tense: use the simple past or present, unless the result now is the point',
+    ],
+];
+/** Verbs that name one action. A file uses one of each group. "display object" and "pixel check" are names, not verbs. */
+const SYNONYMS = [
+    ['check', 'verify', 'confirm', 'validate'],
+    ['delete', 'remove', 'erase'],
+    ['start', 'launch', 'begin', 'initiate'],
+    ['stop', 'halt', 'terminate'],
+    ['show', 'display'],
+    ['use', 'utilize', 'employ'],
+    ['fix', 'repair', 'correct'],
+    ['change', 'modify', 'alter'],
+];
+const NAMES = /\b(display (?:objects?|lists?)|pixel checks?|the check|a check)\b/gi;
+const ADVISORY = process.argv.includes('--advisory');
+
+function walk(path) {
+    const rel = relative(root, path);
+
+    if (SKIP.some((re) => re.test(`${rel}/`) || re.test(rel))) return [];
+    if (!existsSync(path)) return [];
+    if (statSync(path).isDirectory()) return readdirSync(path).flatMap((name) => walk(join(path, name)));
+
+    return EXTENSIONS.has(extname(path)) ? [path] : [];
+}
+
+/** Line number of the frontmatter `description:` field, or 0. */
+function descriptionLine(text) {
+    const i = text.split('\n').findIndex((l) => l.startsWith('description:'));
+
+    return i + 1;
+}
+
+/** Markdown prose fragments (paragraphs, list items, table cells) with their line numbers; code removed. */
+function markdownProse(text) {
+    const lines = text.split('\n');
+    const out = [];
+    let fence = false;
+    let frontmatter = lines[0] === '---';
+    let buffer = [];
+    let start = 0;
+    const flush = () => {
+        if (buffer.length) out.push({ line: start + 1, text: buffer.join(' '), kind: 'paragraph' });
+        buffer = [];
+    };
+
+    lines.forEach((raw, i) => {
+        const line = raw.trim();
+
+        if (frontmatter) {
+            if (i > 0 && line === '---') frontmatter = false;
+            // titles and descriptions are read in search results: check them like prose
+            const field = line.match(/^(title|seoTitle|description):\s*['"]?(.*?)['"]?$/);
+
+            if (field) out.push({ line: i + 1, text: field[2], kind: 'meta' });
+
+            return;
+        }
+        if (line.startsWith('```')) {
+            fence = !fence;
+            flush();
+
+            return;
+        }
+        if (fence || line === '' || /^(import|export) /.test(line) || /^#/.test(line)) {
+            flush();
+
+            return;
+        }
+        // a component: what a reader sees of it is its caption
+        if (/^<[^>]*>$/.test(line)) {
+            flush();
+            const caption = line.match(/\bcaption="([^"]*)"/);
+
+            if (caption) out.push({ line: i + 1, text: caption[1], kind: 'caption' });
+
+            return;
+        }
+        if (line.startsWith('|')) {
+            flush();
+            for (const cell of line.split('|'))
+                if (cell.trim() && !/^[-: ]+$/.test(cell)) out.push({ line: i + 1, text: cell, kind: 'cell' });
+
+            return;
+        }
+        if (/^([-*+]|\d+\.)\s/.test(line)) {
+            flush();
+            start = i;
+            buffer.push(line.replace(/^([-*+]|\d+\.)\s/, ''));
+
+            return;
+        }
+        if (!buffer.length) start = i;
+        buffer.push(line);
+    });
+    flush();
+
+    return out;
+}
+
+/** Text a reader sees in a prose fragment: no code, tags, link targets or emphasis markers. */
+const readable = (text) =>
+    text
+        .replace(/`[^`]*`/g, 'CODE')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/[*_]{1,2}/g, '');
+
+const sentences = (text) => text.split(/(?<=[.!?])\s+(?=["'([A-Z0-9])/);
+const words = (s) => s.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w)).length;
+
+/** Comments, string literals and (in .astro / .tsx) template text of source files, for the wording check. */
+function sourceText(text, markup) {
+    const parts = [];
+
+    for (const m of text.matchAll(
+        /\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g,
+    )) {
+        parts.push({ index: m.index, text: m[0] });
+    }
+    if (markup)
+        for (const m of text.matchAll(/>([^<>{}]*[A-Za-z][^<>{}]*)</g)) parts.push({ index: m.index, text: m[1] });
+
+    return parts;
+}
+
+const lineAt = (text, index) => text.slice(0, index).split('\n').length;
+/** A JSDoc block as Markdown: comment markers and `@example` sections removed, other tags kept as text. */
+const jsdocMarkdown = (comment) =>
+    comment
+        .replace(/^\/\*\*|\*\/$/g, '')
+        .split('\n')
+        .map((l) => l.replace(/^\s*\* ?/, ''))
+        .join('\n')
+        .replace(/@example[\s\S]*?(?=\n@|$)/g, '');
+const named = process.argv.slice(2).filter((a) => a !== '--advisory');
+const files = named.length > 0 ? named.map((f) => join(process.cwd(), f)) : SCOPE.flatMap((p) => walk(join(root, p)));
+const problems = [];
+const advice = [];
+
+// a path of SCOPE that moved away would leave its text unchecked, and the run would still pass
+for (const entry of named.length > 0 ? [] : SCOPE) {
+    if (!existsSync(join(root, entry))) {
+        problems.push(
+            `${entry}  is in SCOPE of scripts/check-prose.mjs but does not exist. Fix the path or remove the entry`,
+        );
+    }
+}
+const report = (file, line, message) => problems.push(`${relative(root, file)}:${line}  ${message}`);
+
+for (const file of files) {
+    const text = readFileSync(file, 'utf8');
+    const lines = text.split('\n');
+    const ignored = new Set(lines.flatMap((l, i) => (l.includes('prose-ignore') ? [i + 1] : [])));
+    const ext = extname(file);
+    const isDoc = ext === '.md' || ext === '.mdx';
+    // the changelog, and the changesets a release already took into it, keep their history as written
+    const isSte = isDoc && !file.endsWith('CHANGELOG.md') && !/\.changeset\/pre\//.test(file);
+    // the library's JSDoc is the API reference
+    const isLibrary = /packages\/pixi-marrow\/src\//.test(file);
+
+    lines.forEach((l, i) => {
+        if (ignored.has(i + 1)) return;
+        for (const ch of l) if (TYPOGRAPHY[ch]) report(file, i + 1, `"${ch}": use ${TYPOGRAPHY[ch]}`);
+    });
+
+    const fragments = isDoc
+        ? markdownProse(text)
+              // an agent skill's description is a trigger list for the agent, not prose: punctuation rules only
+              .filter((f) => !(file.endsWith('SKILL.md') && f.line === descriptionLine(text)))
+              .map((f) => ({ ...f, text: readable(f.text), prose: true, ste: isSte }))
+        : sourceText(text, ext === '.astro').flatMap((p) => {
+              const line = lineAt(text, p.index);
+
+              // the library's JSDoc is the API reference: check it like Markdown, examples excluded
+              if (isLibrary && p.text.startsWith('/**')) {
+                  return markdownProse(jsdocMarkdown(p.text)).map((f) => ({
+                      line: line + f.line - 1,
+                      text: readable(f.text),
+                      prose: true,
+                  }));
+              }
+              // prose inside code: subtitle / description / caption / body strings
+              const key = /\b(subtitle|description|caption|body)\s*:\s*$/.test(
+                  text.slice(Math.max(0, p.index - 40), p.index),
+              );
+
+              const prose = !p.text.startsWith('/') && key;
+
+              // code spans inside prose strings (`g.fill({ ... })`) are not prose
+              return [{ line, text: prose ? readable(p.text) : p.text, prose }];
+          });
+
+    const verbs = new Map();
+
+    for (const { line, text: fragment, prose, ste, kind } of fragments) {
+        if (ignored.has(line)) continue;
+        for (const m of fragment.matchAll(HYPE_RE)) report(file, line, `"${m[0]}": cut it or say what it means`);
+        if (!prose || /^https?:/.test(fragment)) continue;
+        const all = sentences(fragment.replace(/^['"`]|['"`],?$/g, ''));
+        const most = ste ? STE_MAX_WORDS : MAX_WORDS;
+
+        for (const s of all) {
+            if (s.includes('; ')) report(file, line, `semicolon: split into two sentences ("${s.slice(0, 60)}")`);
+            if ((s.match(/:\s/g) ?? []).length > 1)
+                report(file, line, `two colons in one sentence ("${s.slice(0, 60)}")`);
+            if (words(s) > most) report(file, line, `${words(s)} words: split it ("${s.slice(0, 60)}")`);
+        }
+        if (!ste) continue;
+        if ((kind === 'paragraph' || kind === 'caption') && all.length > STE_MAX_SENTENCES)
+            report(file, line, `${all.length} sentences in one paragraph: at most ${STE_MAX_SENTENCES}, one topic`);
+        for (const [re, message] of STE_RULES)
+            for (const m of fragment.matchAll(re)) report(file, line, `"${m[0]}": ${message}`);
+        for (const [re, message] of STE_ADVISORY)
+            for (const m of fragment.matchAll(re))
+                advice.push(`${relative(root, file)}:${line}  "${m[0]}": ${message}`);
+        const plain = fragment.replace(NAMES, ' ').toLowerCase();
+
+        for (const group of SYNONYMS)
+            for (const verb of group)
+                if (new RegExp(`\\b${verb}(s|es|ed|d|ing)?\\b`).test(plain) && !verbs.has(verb)) verbs.set(verb, line);
+    }
+    for (const group of SYNONYMS) {
+        const used = group.filter((verb) => verbs.has(verb));
+
+        if (used.length > 1)
+            advice.push(
+                `${relative(root, file)}:${verbs.get(used[1])}  "${used.join('", "')}" name one action: pick one`,
+            );
+    }
+}
+
+if (ADVISORY) for (const a of advice) console.log(`advisory: ${a}`);
+
+for (const p of problems) console.log(p);
+console.log(`check-prose: ${files.length} files, ${problems.length} problems`);
+process.exit(problems.length ? 1 : 0);
