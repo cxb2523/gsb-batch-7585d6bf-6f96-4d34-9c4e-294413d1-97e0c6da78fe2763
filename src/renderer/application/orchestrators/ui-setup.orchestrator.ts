@@ -1,0 +1,183 @@
+import { injectable, inject } from 'inversify';
+import { BaseOrchestrator } from '@platform/core';
+import { trpcClient } from '@renderer/infrastructure/ipc/trpc-client';
+import { CSSClasses } from '@renderer/presentation/config/css-classes.config';
+import {
+  createTemplateRefSelector,
+  getTemplateAction,
+  getTemplateActionTarget
+} from '@platform/ui-base';
+import {
+  UIActionDescriptors,
+  UIActionEvents,
+  UIActionTargets,
+  isUIActionId,
+  type UIActionControllerCommand,
+  type UIActionDescriptor,
+  type UIActionEvent
+} from '@renderer/presentation/primitives/template-ref.utils.js';
+import { TOKENS } from '@renderer/application/di/tokens.js';
+import type { LoggerFactoryLike } from '@platform/core';
+import type { TypedEventBusLike } from '@platform/events';
+import type { UIController } from '@renderer/presentation/controller/ui.controller.js';
+import { RendererTemplateDeferredComponentIds } from '@renderer/presentation/primitives/template-dom.contract.js';
+import type { AppState } from '@renderer/application/state/app-state.js';
+
+type AppStateLike = Pick<AppState, 'isStreaming'>;
+
+const UI_ACTION_LISTENERS_LIFECYCLE = Symbol('uiSetupActionListenersLifecycle');
+
+@injectable()
+export class UISetupOrchestrator extends BaseOrchestrator {
+  private _uiActionsBound: boolean;
+
+  constructor(
+    @inject(TOKENS.appState) private readonly appState: AppStateLike,
+    @inject(TOKENS.uiController) private readonly uiController: UIController,
+    @inject(TOKENS.eventBus) protected readonly eventBus: TypedEventBusLike,
+    @inject(TOKENS.loggerFactory) private readonly loggerFactory: LoggerFactoryLike
+  ) {
+    super({ loggerFactory, eventBus }, 'UISetupOrchestrator');
+
+    this._uiActionsBound = false;
+  }
+
+  initializeDeferredComponents(): void {
+    RendererTemplateDeferredComponentIds.forEach((componentId) => {
+      this.uiController.initializeDeferredComponent(componentId);
+    });
+  }
+
+  setupUIEventListeners(): void {
+    if (this._uiActionsBound) {
+      return;
+    }
+    const actionRoot = this._getUiActionRoot();
+    const listenerDisposers = UIActionEvents.map((eventName) =>
+      this.listen(actionRoot, eventName, (event) =>
+        this._executeDelegatedUiAction(eventName, event, actionRoot)
+      )
+    );
+    this.replaceManaged(UI_ACTION_LISTENERS_LIFECYCLE, () => {
+      listenerDisposers.splice(0).reverse().forEach((dispose) => dispose());
+    });
+    this._warnMissingDeclaredActionTargets(actionRoot);
+    this._uiActionsBound = true;
+
+    this.logger.info('UI event listeners set up');
+  }
+
+  private _getUiActionRoot(): (ParentNode & EventTarget) {
+    return document.body || document;
+  }
+
+  private _warnMissingDeclaredActionTargets(root: ParentNode): void {
+    for (const target of UIActionTargets) {
+      const element = root.querySelector(createTemplateRefSelector(target.ref)) as HTMLElement | null;
+      const declaredAction = getTemplateAction(element);
+      if (declaredAction !== target.action) {
+        this.logger.warn(
+          `UI action metadata drift for ${target.ref}: expected ${target.action}, found ${declaredAction || 'none'}`
+        );
+      }
+    }
+  }
+
+  private _executeDelegatedUiAction(eventName: UIActionEvent, event: Event, root: ParentNode): void {
+    const actionTarget = getTemplateActionTarget(event, root);
+    if (!actionTarget) {
+      return;
+    }
+
+    const action = getTemplateAction(actionTarget);
+    if (!isUIActionId(action)) {
+      if (eventName === 'click' && action) {
+        this.logger.warn(`Unknown UI action: ${action}`);
+      }
+      return;
+    }
+
+    const descriptors = UIActionDescriptors.filter(
+      (descriptor) => descriptor.event === eventName && descriptor.action === action
+    );
+    for (const descriptor of descriptors) {
+      this._executeUiAction(descriptor, event, actionTarget);
+    }
+  }
+
+  private _executeUiAction(descriptor: UIActionDescriptor, event: Event, actionTarget: HTMLElement): void {
+    if (!this._isUiActionEnabled(descriptor, actionTarget)) {
+      return;
+    }
+
+    if (descriptor.stopPropagation) {
+      event.stopPropagation();
+    }
+
+    if (descriptor.blurActionTarget) {
+      actionTarget.blur();
+    }
+
+    if (descriptor.logMessage) {
+      this.logger.info(descriptor.logMessage);
+    }
+
+    switch (descriptor.command.kind) {
+      case 'publish':
+        this.eventBus.publish(descriptor.command.channel);
+        break;
+      case 'controller':
+        this._executeUiControllerAction(descriptor.command.method);
+        break;
+      case 'clear-title':
+        this._clearActionTargetTitle(actionTarget);
+        break;
+      case 'external':
+        this._openExternalUrl(event, descriptor.command.url);
+        break;
+    }
+  }
+
+  private _isUiActionEnabled(descriptor: UIActionDescriptor, actionTarget: HTMLElement): boolean {
+    switch (descriptor.condition) {
+      case 'overlay-visible':
+        return !actionTarget.classList.contains(CSSClasses.HIDDEN);
+      case 'streaming':
+        return this.appState.isStreaming;
+      default:
+        return true;
+    }
+  }
+
+  private _executeUiControllerAction(method: UIActionControllerCommand): void {
+    switch (method) {
+      case 'toggleSettingsMenu':
+        this.uiController.toggleSettingsMenu();
+        break;
+      case 'toggleShaderSelector':
+        this.uiController.toggleShaderSelector();
+        break;
+      case 'toggleNotesPanel':
+        this.uiController.toggleNotesPanel();
+        break;
+    }
+  }
+
+  private _clearActionTargetTitle(actionTarget: HTMLElement): void {
+    actionTarget.title = '';
+  }
+
+  private _openExternalUrl(event: Event, url: string): void {
+    event.preventDefault();
+    void trpcClient.shell.openExternal.mutate({ url }).catch(err => {
+      this.logger.warn('Failed to open external URL:', err);
+    });
+  }
+
+  async onCleanup(): Promise<void> {
+    this.logger.info('Cleaning up UISetupOrchestrator...');
+    await this.cancelManaged(UI_ACTION_LISTENERS_LIFECYCLE);
+    this._uiActionsBound = false;
+    this.logger.info('UISetupOrchestrator cleanup complete');
+  }
+}

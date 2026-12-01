@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:;">
+  <title>PrismGB</title>
+  <style>
+    /* Critical CSS - prevents flash of unstyled content */
+    html { background: #0f0f1e; }
+    body {
+      opacity: 0;
+      background: linear-gradient(135deg, #0f0f1e 0%, #1a1a2e 50%, #16213e 100%);
+    }
+    body.ready { opacity: 1; transition: opacity 0.15s ease; }
+    .app-logo { height: 30px; width: 120px; }
+    .app-icon { width: 54px; height: 54px; }
+  </style>
+</head>
+<body>
+  <!-- Atmospheric color orbs for depth -->
+  <div class="prismatic-orbs" aria-hidden="true"></div>
+
+  <!-- App container - templates rendered here by JS -->
+  <div class="app-container" id="appContainer"></div>
+
+  <script type="module" src="/src/renderer/index.ts"></script>
+</body>
+</html>

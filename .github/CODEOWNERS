@@ -1,0 +1,21 @@
+# CODEOWNERS - Define code ownership for review requirements
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default owners for everything in the repo
+* @josstei
+
+# CI/CD and GitHub configuration requires careful review
+.github/ @josstei
+
+# Main process code (security-sensitive)
+src/main/ @josstei
+
+# Platform (affects entire app)
+src/platform/ @josstei
+
+# Build and release scripts
+scripts/ @josstei
+
+# Package configuration
+package.json @josstei
+package-lock.json @josstei

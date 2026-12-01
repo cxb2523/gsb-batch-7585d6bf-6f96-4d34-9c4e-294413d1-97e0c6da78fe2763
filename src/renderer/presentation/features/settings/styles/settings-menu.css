@@ -1,0 +1,433 @@
+/* =====================================================
+   Modals, Dropdowns & Popovers
+   Settings menu, tooltips
+   ===================================================== */
+
+/* =====================================================
+   Settings Menu
+   ===================================================== */
+.settings-control {
+  position: relative;
+  display: inline-block;
+}
+
+/* Elevate settings-control when menu is open so it appears above notes panel */
+.settings-control:has(.settings-menu-container.visible) {
+  z-index: var(--z-tooltip);
+}
+
+.settings-menu-container {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  background: var(--color-bg-overlay);
+  backdrop-filter: blur(var(--blur-standard));
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  padding: 0;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  z-index: var(--z-dropdown);
+  min-width: 300px;
+  contain: layout style;
+}
+
+/* Subtle border - removed rainbow gradient for cleaner look */
+.settings-menu-container::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.settings-menu-container::after {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  right: 16px;
+  border: 6px solid transparent;
+  border-bottom-color: var(--color-bg-overlay);
+}
+
+.settings-menu {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.settings-menu::-webkit-scrollbar-thumb {
+  background: rgba(255, 0, 128, 0.5);
+}
+
+.settings-menu::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 0, 128, 0.8);
+}
+
+/* Main settings area with generous spacing */
+.settings-section.settings-main {
+  padding: 20px var(--space-lg);
+}
+
+.settings-section {
+  padding: var(--space-md) 20px;
+}
+
+.settings-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 0;
+  font-size: var(--font-size-base);
+  color: var(--color-text-primary);
+}
+
+.settings-item-with-hint .settings-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.2;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-item-title {
+  font-size: var(--font-size-base);
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.settings-item-hint {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  white-space: normal;
+  max-width: 18rem;
+}
+
+/* Toggle switch styling */
+.settings-item.toggle {
+  cursor: pointer;
+}
+
+.settings-item.toggle input[type="checkbox"] {
+  display: none;
+}
+
+.toggle-slider {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 11px;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+  flex-shrink: 0;
+  margin-left: var(--space-md);
+  contain: layout style;
+}
+
+.toggle-slider::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  background: var(--color-text-secondary);
+  border-radius: 50%;
+  transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.settings-item.toggle input[type="checkbox"]:checked + .toggle-slider {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 0, 128, 0.9),
+    rgba(130, 0, 255, 0.9)
+  );
+  box-shadow: 0 0 12px rgba(255, 0, 128, 0.4);
+}
+
+.settings-item.toggle input[type="checkbox"]:checked + .toggle-slider::after {
+  transform: translateX(18px);
+  background: white;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.5);
+}
+
+/* Settings Select Dropdown - Custom dropdown matching notes filter style */
+.settings-select-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: var(--space-md);
+}
+
+.settings-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 28px 7px 12px;
+  background: rgba(var(--color-primary-rgb), 0.12);
+  border: 1px solid rgba(var(--color-primary-rgb), 0.3);
+  border-radius: 8px;
+  color: #fff;
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-size: var(--font-size-base);
+  font-weight: 500;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.settings-select-trigger:hover,
+.settings-select-trigger:focus-visible {
+  background: rgba(var(--color-primary-rgb), 0.18);
+  border-color: rgba(var(--color-primary-rgb), 0.4);
+}
+
+.settings-select-trigger:focus {
+  outline: none;
+}
+
+.settings-select-label {
+  pointer-events: none;
+}
+
+/* Dropdown arrow */
+.settings-select-wrapper::after {
+  content: '';
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 4px solid rgba(255, 255, 255, 0.6);
+  pointer-events: none;
+}
+
+/* Dropdown menu */
+.settings-select-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 12;
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(var(--color-primary-rgb), 0.25);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  padding: 4px;
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    opacity 0.15s ease-out,
+    transform 0.15s ease-out;
+}
+
+.settings-select-menu.visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.settings-select-option {
+  width: 100%;
+  padding: 10px 12px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: rgba(255, 255, 255, 0.95);
+  font-family: var(--font-display);
+  font-size: var(--font-size-base);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.settings-select-option:hover,
+.settings-select-option:focus-visible {
+  background: rgba(var(--color-primary-rgb), 0.25);
+  color: #fff;
+  outline: none;
+}
+
+.settings-select-option.active {
+  background: rgba(var(--color-primary-rgb), 0.2);
+  color: #fff;
+}
+
+/* Settings Footer */
+.settings-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  background: rgba(0, 0, 0, 0.2);
+  border-top: 1px solid transparent;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  position: relative;
+}
+
+/* Subtle divider at top */
+.settings-footer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 20px;
+  right: 20px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.settings-footer-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.settings-icon-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  text-decoration: none;
+  opacity: 0.6;
+}
+
+.settings-icon-link:hover {
+  color: var(--color-text-primary);
+  opacity: 1;
+}
+
+/* Support Developer Button */
+.settings-support-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 16px;
+  background: rgba(255, 95, 95, 0.12);
+  border: 1px solid rgba(255, 95, 95, 0.25);
+  border-radius: var(--radius-md);
+  color: #ff6b6b;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.settings-support-btn:hover {
+  background: rgba(255, 95, 95, 0.2);
+  border-color: rgba(255, 95, 95, 0.4);
+}
+
+.settings-support-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Settings Divider */
+.settings-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 0 20px;
+}
+
+.settings-info-btn[aria-expanded="true"] {
+  color: var(--color-primary-light);
+  background: rgba(var(--color-primary-rgb), 0.2);
+}
+
+/* Disclaimer tooltip */
+.disclaimer-tooltip {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  margin-top: var(--space-sm);
+  padding: 14px var(--space-md);
+  background: rgba(15, 15, 25, 0.98);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+  z-index: var(--z-tooltip);
+}
+
+/* Rainbow gradient border for tooltip */
+.disclaimer-tooltip::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 0, 128, 0.3),
+    rgba(0, 200, 255, 0.3),
+    rgba(130, 0, 255, 0.3)
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.disclaimer-tooltip::before {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  right: 20px;
+  border: 6px solid transparent;
+  border-bottom-color: rgba(15, 15, 25, 0.98);
+}
+
+.disclaimer-tooltip p {
+  margin: 0 0 10px 0;
+}
+
+.disclaimer-tooltip p:last-child {
+  margin-bottom: 0;
+}
+
+.disclaimer-tooltip strong {
+  color: var(--color-text-primary);
+  display: block;
+  margin-bottom: var(--space-xs);
+}
+
+.disclaimer-link {
+  color: var(--color-primary-light);
+  text-decoration: none;
+  transition: color var(--transition-fast);
+}
+
+.disclaimer-link:hover {
+  color: var(--color-primary-lighter);
+  text-decoration: underline;
+}

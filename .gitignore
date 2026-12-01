@@ -1,0 +1,78 @@
+# Dependencies
+node_modules/
+yarn.lock
+
+# Build output
+dist/
+release/
+build/
+out/
+*.AppImage
+*.deb
+*.rpm
+*.dmg
+*.exe
+*.zip
+*.tar.gz
+
+# electron-builder
+.cache/
+
+# Electron
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# IDE
+.vscode/
+.idea/
+*.sublime-*
+
+# Environment
+.env
+.env.local
+.claude/
+.antigravitycli/
+CLAUDE.md
+GEMINI.md
+AGENT.md
+.agents/
+.agy*
+
+# Git worktrees
+.worktrees/
+
+# Recordings and screenshots
+recordings/
+screenshots/
+*.mp4
+*.webm
+
+# Test coverage and generated reports
+.vitest/
+artifacts/
+
+# Playwright E2E test artifacts
+tests/e2e/test-results/
+tests/e2e/screenshots/
+tests/e2e/.generated/
+playwright-report/
+test-results/
+
+# Build logs
+scripts/*.log
+
+# Docs subdirectories
+docs/superpowers/
+docs/maestro/
+.gemini/
+
+# Scratch directories
+scratch/
