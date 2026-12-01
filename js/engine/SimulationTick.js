@@ -52,6 +52,10 @@ export class SimulationTick {
     this._tickContainerResources(dt);
     this._tickHealthChecks(dt);
     this._tickOOMKiller(dt);
+    if (this.enableChaos) {
+      this._tickChaos(dt);
+    }
+    this._syncPodReadyConditions();
     this._tickDeployments(dt);
     this._tickStatefulSets(dt);
     this._tickDaemonSets(dt);
@@ -63,16 +67,12 @@ export class SimulationTick {
     if (this.tickCount % this.hpaEvalInterval === 0) {
       this._tickHPA(dt);
     }
-    if (this.tickCount % this.probeInterval === 0) {
-      this._tickProbes(dt);
-    }
+    // Services must be reconciled every tick so that readyEndpoints always
+    // reflects the Pod Ready conditions produced earlier in this same tick.
+    this._tickServices(dt);
 
     this._tickQuotaEnforcement(dt);
     this._recordMetrics();
-
-    if (this.enableChaos) {
-      this._tickChaos(dt);
-    }
 
     this.cluster.flushBatch();
 
@@ -451,12 +451,29 @@ export class SimulationTick {
 
     for (const deploy of deployments) {
       const desiredReplicas = deploy.spec.replicas ?? 1;
-      const selector = deploy.spec.selector?.matchLabels || deploy.metadata.labels;
+      const rawSelector = deploy.spec.selector?.matchLabels || deploy.metadata.labels || {};
+      // A Deployment without a selector would otherwise match every ReplicaSet
+      // in the namespace (matchesSelector({}) is always true). Fall back to a
+      // name-derived selector so workloads stay isolated.
+      const selector = Object.keys(rawSelector).length > 0
+        ? rawSelector
+        : { app: deploy.name };
+      const hasSelector = Object.keys(rawSelector).length > 0;
 
-      const replicaSets = this.cluster.selectByLabels('ReplicaSet', selector)
-        .filter((rs) => rs.metadata.namespace === deploy.namespace);
+      // ReplicaSets owned by this Deployment. Fall back to label selection so
+      // ReplicaSets created outside the tick loop are adopted and tracked.
+      let replicaSets = this.cluster.getChildren(deploy.uid)
+        .filter((r) => r.kind === 'ReplicaSet');
+      if (replicaSets.length === 0 && hasSelector) {
+        replicaSets = this.cluster.selectByLabels('ReplicaSet', selector)
+          .filter((rs) => rs.metadata.namespace === deploy.namespace);
+        for (const rs of replicaSets) {
+          this.cluster.addRelationship(deploy.uid, rs.uid);
+        }
+      }
 
-      let currentRS = replicaSets[0];
+      let currentRS = this._selectCurrentReplicaSet(replicaSets);
+
       if (!currentRS) {
         const rsName = `${deploy.name}-${this._randomSuffix()}`;
         const rs = new ResourceBase('ReplicaSet', 'apps/v1', rsName, deploy.namespace);
@@ -473,42 +490,33 @@ export class SimulationTick {
         this.cluster.add(rs);
         this.cluster.addRelationship(deploy.uid, rs.uid);
         currentRS = rs;
-      }
-
-      const pods = this.cluster.getChildren(currentRS.uid)
-        .filter((p) => p.kind === 'Pod');
-
-      const runningPods = pods.filter((p) => p.status.phase === 'Running' && p.isConditionTrue('Ready'));
-      const totalPods = pods.filter((p) => p.status.phase !== 'Succeeded' && p.status.phase !== 'Failed');
-
-      currentRS.status.replicas = totalPods.length;
-      currentRS.status.readyReplicas = runningPods.length;
-      currentRS.status.availableReplicas = runningPods.length;
-
-      deploy.status.replicas = totalPods.length;
-      deploy.status.readyReplicas = runningPods.length;
-      deploy.status.availableReplicas = runningPods.length;
-      deploy.status.updatedReplicas = totalPods.length;
-      deploy.status.observedGeneration = deploy.metadata.generation;
-
-      if (runningPods.length >= desiredReplicas) {
-        deploy.setCondition('Available', 'True', 'MinimumReplicasAvailable');
-        deploy.setCondition('Progressing', 'True', 'NewReplicaSetAvailable');
+        replicaSets.push(rs);
       } else {
-        deploy.setCondition('Available', 'False', 'MinimumReplicasUnavailable',
-          `${runningPods.length}/${desiredReplicas} replicas available`);
-        deploy.setCondition('Progressing', 'True', 'ReplicaSetUpdated',
-          `${totalPods.length}/${desiredReplicas} replicas created`);
+        // Make sure the chosen ReplicaSet is reachable from the Deployment.
+        const parents = this.cluster.getParents(currentRS.uid);
+        if (!parents.some((p) => p.uid === deploy.uid)) {
+          this.cluster.addRelationship(deploy.uid, currentRS.uid);
+        }
       }
 
-      if (totalPods.length < desiredReplicas) {
-        const toCreate = desiredReplicas - totalPods.length;
+      currentRS.spec.replicas = desiredReplicas;
+      for (const rs of replicaSets) {
+        if (rs !== currentRS) rs.spec.replicas = 0;
+      }
+
+      // Only pods that are actually present in the cluster and still alive are
+      // candidates. Terminating pods are not counted, so a deleted / evicted
+      // pod can never keep inflating status counters.
+      const livePods = this._getLivePodsForReplicaSets(replicaSets);
+
+      if (livePods.length < desiredReplicas) {
+        const toCreate = desiredReplicas - livePods.length;
         for (let i = 0; i < toCreate; i++) {
           this._createPodForWorkload(currentRS, deploy);
         }
-      } else if (totalPods.length > desiredReplicas) {
-        const toRemove = totalPods.length - desiredReplicas;
-        const sortedPods = [...totalPods].sort((a, b) => {
+      } else if (livePods.length > desiredReplicas) {
+        const toRemove = livePods.length - desiredReplicas;
+        const sortedPods = [...livePods].sort((a, b) => {
           if (a.status.phase === 'Pending' && b.status.phase !== 'Pending') return -1;
           if (b.status.phase === 'Pending' && a.status.phase !== 'Pending') return 1;
           return new Date(b.metadata.creationTimestamp) - new Date(a.metadata.creationTimestamp);
@@ -517,6 +525,125 @@ export class SimulationTick {
           this.cluster.remove(sortedPods[i].uid);
         }
       }
+
+      // Recompute after scheduling actions so the status published for this
+      // tick already reflects the pods that remain in the cluster.
+      const finalPods = this._getLivePodsForReplicaSets(replicaSets);
+      const finalReadyPods = finalPods.filter((p) => this._isPodRunningReady(p));
+      const currentRSPods = this._getLivePodsForReplicaSets([currentRS]);
+      const currentRSReadyPods = currentRSPods.filter((p) => this._isPodRunningReady(p));
+
+      for (const rs of replicaSets) {
+        const rsPods = this._getLivePodsForReplicaSets([rs]);
+        const rsReadyPods = rsPods.filter((p) => this._isPodRunningReady(p));
+        rs.status.replicas = rsPods.length;
+        rs.status.readyReplicas = rsReadyPods.length;
+        rs.status.availableReplicas = rsReadyPods.length;
+        rs.status.fullyLabeledReplicas = rsPods.length;
+        this._mirrorLegacyCounts(rs, rsPods.length, rsReadyPods.length, rsReadyPods.length);
+      }
+
+      deploy.status.replicas = finalPods.length;
+      deploy.status.readyReplicas = finalReadyPods.length;
+      deploy.status.availableReplicas = finalReadyPods.length;
+      deploy.status.updatedReplicas = currentRSPods.length;
+      deploy.status.unavailableReplicas = Math.max(0, desiredReplicas - finalReadyPods.length);
+      deploy.status.observedGeneration = deploy.metadata.generation;
+      this._mirrorLegacyCounts(
+        deploy,
+        finalPods.length,
+        finalReadyPods.length,
+        finalReadyPods.length,
+        currentRSReadyPods.length
+      );
+
+      if (finalReadyPods.length >= desiredReplicas) {
+        deploy.setCondition('Available', 'True', 'MinimumReplicasAvailable');
+        deploy.setCondition('Progressing', 'True', 'NewReplicaSetAvailable');
+      } else {
+        deploy.setCondition('Available', 'False', 'MinimumReplicasUnavailable',
+          `${finalReadyPods.length}/${desiredReplicas} replicas available`);
+        deploy.setCondition('Progressing', 'True', 'ReplicaSetUpdated',
+          `${finalPods.length}/${desiredReplicas} replicas created`);
+      }
+    }
+  }
+
+  _selectCurrentReplicaSet(replicaSets) {
+    if (!replicaSets || replicaSets.length === 0) return null;
+    if (replicaSets.length === 1) return replicaSets[0];
+    return [...replicaSets].sort((a, b) => {
+      const at = new Date(a.metadata.creationTimestamp).getTime() || 0;
+      const bt = new Date(b.metadata.creationTimestamp).getTime() || 0;
+      return bt - at;
+    })[0];
+  }
+
+  _getLivePodsForReplicaSets(replicaSets) {
+    const podsByUid = new Map();
+    for (const rs of replicaSets) {
+      const children = this.cluster.getChildren(rs.uid).filter((r) => r.kind === 'Pod');
+      for (const pod of children) {
+        if (this._isPodLive(pod)) podsByUid.set(pod.uid, pod);
+      }
+    }
+    return Array.from(podsByUid.values());
+  }
+
+  _isPodLive(pod) {
+    if (!pod || pod._deleted) return false;
+    const phase = pod.status?.phase;
+    if (phase === 'Succeeded' || phase === 'Failed') return false;
+    if (pod.isDeleting) return false;
+    return true;
+  }
+
+  _podIsReady(pod) {
+    if (!this._isPodLive(pod)) return false;
+    if (pod.status.phase !== 'Running') return false;
+
+    // Container statuses are the source of truth: OOM kills, probe failures
+    // and crash loops flip them before the Pod condition is recomputed.
+    const containers = pod.status.containerStatuses;
+    if (Array.isArray(containers) && containers.length > 0) {
+      return containers.every((cs) => cs.ready === true);
+    }
+    return pod.isConditionTrue('Ready');
+  }
+
+  _isPodRunningReady(pod) {
+    return this._podIsReady(pod);
+  }
+
+  _setPodReadyCondition(pod, ready) {
+    const current = pod.getCondition('Ready');
+    if (ready) {
+      if (!current || current.status !== 'True') {
+        pod.setCondition('Ready', 'True', 'PodReady');
+      }
+      if (pod.status.phase === 'Running' && !pod.isConditionTrue('ContainersReady')) {
+        pod.setCondition('ContainersReady', 'True', 'ContainersReady');
+      }
+    } else if (current && current.status === 'True') {
+      pod.setCondition('Ready', 'False', 'ContainersNotReady');
+      pod.setCondition('ContainersReady', 'False', 'ContainersNotReady');
+    }
+  }
+
+  // Runs after pod lifecycle / health checks / OOM handling in the same tick so
+  // that Deployment, HPA and Service all observe one consistent Ready state.
+  _syncPodReadyConditions() {
+    for (const pod of this.cluster.getByKind('Pod')) {
+      this._setPodReadyCondition(pod, this._podIsReady(pod));
+    }
+  }
+
+  _mirrorLegacyCounts(workload, replicas, ready, available, updated) {
+    if ('replicas' in workload) workload.replicas = replicas;
+    if ('readyReplicas' in workload) workload.readyReplicas = ready;
+    if ('availableReplicas' in workload) workload.availableReplicas = available;
+    if (updated !== undefined && 'updatedReplicas' in workload) {
+      workload.updatedReplicas = updated;
     }
   }
 
@@ -684,34 +811,68 @@ export class SimulationTick {
       const minReplicas = hpa.spec.minReplicas ?? 1;
       const maxReplicas = hpa.spec.maxReplicas ?? 10;
 
-      const metrics = hpa.spec.metrics || [{ type: 'Resource', resource: { name: 'cpu', targetAverageUtilization: 50 } }];
-      let desiredReplicas = currentReplicas;
+      const metrics = hpa.spec.metrics || [{
+        type: 'Resource',
+        resource: { name: 'cpu', target: { type: 'Utilization', averageUtilization: 50 } },
+      }];
+      let desiredReplicas = null;
+      let hasValidMetric = false;
 
       for (const metric of metrics) {
         if (metric.type === 'Resource' && metric.resource) {
-          const targetUtil = metric.resource.targetAverageUtilization || 50;
+          const targetUtil = metric.resource.targetAverageUtilization
+            || metric.resource.target?.averageUtilization
+            || 50;
           const currentUtil = this._getWorkloadCpuUtilization(target);
 
-          if (currentUtil > 0) {
+          // currentUtil === null means "no Ready pods to measure". Never treat
+          // that as 0%: it would scale the workload straight down to minReplicas
+          // while pods are still starting or being recreated.
+          if (currentUtil !== null) {
+            hasValidMetric = true;
             const ratio = currentUtil / targetUtil;
             const calculated = Math.ceil(currentReplicas * ratio);
-            desiredReplicas = Math.max(desiredReplicas, calculated);
+            desiredReplicas = desiredReplicas === null
+              ? calculated
+              : Math.max(desiredReplicas, calculated);
           }
 
           hpa.status.currentMetrics = hpa.status.currentMetrics || [];
+          const metricName = metric.resource.name || 'cpu';
           const existingIdx = hpa.status.currentMetrics.findIndex(
-            (m) => m.resource?.name === metric.resource.name
+            (m) => m.resource?.name === metricName
           );
           const metricStatus = {
             type: 'Resource',
-            resource: { name: metric.resource.name, currentAverageUtilization: currentUtil },
+            resource: {
+              name: metricName,
+              currentAverageUtilization: currentUtil === null ? null : currentUtil,
+            },
           };
           if (existingIdx >= 0) {
             hpa.status.currentMetrics[existingIdx] = metricStatus;
           } else {
             hpa.status.currentMetrics.push(metricStatus);
           }
+
+          // Keep the legacy scalar field the HPA resource / inspector read.
+          const legacyCpu = currentUtil === null ? 0 : currentUtil;
+          hpa.currentMetrics = hpa.currentMetrics || { cpu: 0 };
+          hpa.currentMetrics.cpu = legacyCpu;
+          if (hpa.status && typeof hpa.status === 'object') {
+            hpa.status.currentUtilization = currentUtil;
+          }
         }
+      }
+
+      if (!hasValidMetric) {
+        // No measurable Ready pods this evaluation. Adopt the live replica count
+        // for reporting but skip any scaling decision.
+        hpa.status.currentReplicas = currentReplicas;
+        hpa.status.desiredReplicas = currentReplicas;
+        if ('currentReplicas' in hpa) hpa.currentReplicas = currentReplicas;
+        if ('desiredReplicas' in hpa) hpa.desiredReplicas = currentReplicas;
+        continue;
       }
 
       desiredReplicas = Math.max(minReplicas, Math.min(maxReplicas, desiredReplicas));
@@ -725,17 +886,36 @@ export class SimulationTick {
         desiredReplicas = Math.max(desiredReplicas, scaleDownLimit);
       }
 
-      if (desiredReplicas !== currentReplicas) {
-        const lastScaleTime = hpa.status.lastScaleTime ? new Date(hpa.status.lastScaleTime).getTime() : 0;
-        const cooldown = desiredReplicas > currentReplicas ? 30000 : 300000;
+      hpa.status.currentReplicas = currentReplicas;
+      hpa.status.desiredReplicas = desiredReplicas;
+      // Mirror the class-level fields so YAML / describe output agree.
+      if ('currentReplicas' in hpa) hpa.currentReplicas = currentReplicas;
+      if ('desiredReplicas' in hpa) hpa.desiredReplicas = desiredReplicas;
 
-        if (Date.now() - lastScaleTime >= cooldown) {
+      if (desiredReplicas !== currentReplicas) {
+        const direction = desiredReplicas > currentReplicas ? 'up' : 'down';
+        const now = Date.now();
+
+        // Up and down cooldowns are tracked independently: a scale-up must not
+        // reset (or be blocked by) the scale-down stabilization window.
+        const lastScaleUpTime = this._getScaleTimestamp(hpa, 'up');
+        const lastScaleDownTime = this._getScaleTimestamp(hpa, 'down');
+        const cooldown = direction === 'up' ? 30000 : 300000;
+        const lastScaleTime = direction === 'up' ? lastScaleUpTime : lastScaleDownTime;
+
+        if (now - lastScaleTime >= cooldown) {
           target.spec.replicas = desiredReplicas;
           hpa.status.currentReplicas = desiredReplicas;
           hpa.status.desiredReplicas = desiredReplicas;
-          hpa.status.lastScaleTime = new Date().toISOString();
+          hpa.status.lastScaleTime = new Date(now).toISOString();
+          hpa.status.lastScaleDirection = direction;
+          if (direction === 'up') {
+            hpa.status.lastScaleUpTime = hpa.status.lastScaleTime;
+          } else {
+            hpa.status.lastScaleDownTime = hpa.status.lastScaleTime;
+          }
+          if ('lastScaleTime' in hpa) hpa.lastScaleTime = hpa.status.lastScaleTime;
 
-          const direction = desiredReplicas > currentReplicas ? 'up' : 'down';
           hpa.recordEvent('Normal', 'SuccessfulRescale',
             `Scaled ${direction} to ${desiredReplicas} replicas`);
 
@@ -753,38 +933,117 @@ export class SimulationTick {
     }
   }
 
-  _getWorkloadCpuUtilization(workload) {
-    const selector = workload.spec.selector?.matchLabels || workload.metadata.labels;
-    const pods = this.cluster.selectByLabels('Pod', selector)
-      .filter((p) => p.metadata.namespace === workload.namespace && p.status.phase === 'Running');
+  _getScaleTimestamp(hpa, direction) {
+    const explicitKey = direction === 'up' ? 'lastScaleUpTime' : 'lastScaleDownTime';
+    const explicit = hpa.status?.[explicitKey];
+    if (explicit) return new Date(explicit).getTime();
 
-    if (pods.length === 0) return 0;
+    // Backward compatibility for HPAs scaled before per-direction timestamps
+    // existed: attribute the legacy timestamp to the recorded direction only.
+    const legacy = hpa.status?.lastScaleTime;
+    if (!legacy) return 0;
+    if (hpa.status.lastScaleDirection === direction) {
+      return new Date(legacy).getTime();
+    }
+    return 0;
+  }
+
+  _getWorkloadPods(workload) {
+    if (!workload) return [];
+    const selector = workload.spec?.selector?.matchLabels || workload.metadata.labels || {};
+    const hasSelector = Object.keys(selector).length > 0;
+
+    // Prefer the owner chain (Deployment -> ReplicaSet -> Pod) so that pods are
+    // counted even if their pod-template-hash labels have drifted.
+    const owned = [];
+    if (workload.kind === 'Deployment') {
+      for (const rs of this.cluster.getChildren(workload.uid)) {
+        if (rs.kind !== 'ReplicaSet') continue;
+        for (const pod of this.cluster.getChildren(rs.uid)) {
+          if (pod.kind === 'Pod' && pod.metadata.namespace === workload.namespace) {
+            owned.push(pod);
+          }
+        }
+      }
+    } else if (workload.kind === 'ReplicaSet' || workload.kind === 'StatefulSet'
+      || workload.kind === 'DaemonSet' || workload.kind === 'Job') {
+      for (const pod of this.cluster.getChildren(workload.uid)) {
+        if (pod.kind === 'Pod' && pod.metadata.namespace === workload.namespace) {
+          owned.push(pod);
+        }
+      }
+    }
+
+    if (owned.length > 0) {
+      // De-duplicate in case a pod is reachable through multiple paths.
+      const seen = new Set();
+      return owned.filter((p) => {
+        if (seen.has(p.uid)) return false;
+        seen.add(p.uid);
+        return true;
+      });
+    }
+
+    if (!hasSelector) return [];
+    return this.cluster.selectByLabels('Pod', selector)
+      .filter((p) => p.metadata.namespace === workload.namespace && p.matchesSelector(selector));
+  }
+
+  _getWorkloadCpuUtilization(workload) {
+    // Only Running + Ready pods contribute. Pending / creating / NotReady pods
+    // have no meaningful CPU sample and would otherwise drag utilization down,
+    // causing spurious scale-downs right after a scale-up or a pod restart.
+    const pods = this._getWorkloadPods(workload)
+      .filter((p) => this._isPodRunningReady(p));
+
+    if (pods.length === 0) return null;
 
     let totalUtil = 0;
     let count = 0;
 
     for (const pod of pods) {
-      if (!pod.status.containerStatuses) continue;
-      for (const cs of pod.status.containerStatuses) {
-        if (cs.resources.cpuRequest > 0) {
-          totalUtil += (cs.resources.cpu / cs.resources.cpuRequest) * 100;
+      const containers = pod.status.containerStatuses || [];
+      for (const cs of containers) {
+        const request = cs.resources?.cpuRequest || 0;
+        if (request > 0 && cs.state && cs.state.running) {
+          totalUtil += ((cs.resources.cpu || 0) / request) * 100;
           count++;
         }
       }
     }
 
-    return count > 0 ? Math.round(totalUtil / count) : 0;
+    return count > 0 ? Math.round(totalUtil / count) : null;
   }
 
-  _tickProbes(dt) {
+  _tickServices(dt) {
     const services = this.cluster.getByKind('Service');
 
     for (const svc of services) {
-      const pods = this.cluster.findPodsForService(svc.name, svc.namespace);
-      const readyPods = pods.filter((p) => p.isConditionTrue('Ready'));
+      const selector = svc.spec.selector || {};
+      const hasSelector = Object.keys(selector).length > 0;
+      const pods = hasSelector
+        ? this.cluster.selectByLabels('Pod', selector)
+          .filter((p) => p.metadata.namespace === svc.namespace)
+        : [];
+
+      const livePods = pods.filter((p) => this._isPodLive(p) && p.status.phase === 'Running');
+      const readyPods = livePods.filter((p) => this._podIsReady(p));
 
       svc.status.readyEndpoints = readyPods.length;
-      svc.status.totalEndpoints = pods.length;
+      svc.status.totalEndpoints = livePods.length;
+      svc.status.readyEndpointsList = readyPods.map((p) => ({
+        ip: p.status.podIP || p.ip || null,
+        nodeName: p.spec.nodeName || null,
+        targetRef: { kind: 'Pod', name: p.name, uid: p.uid },
+      }));
+
+      // Keep the legacy endpoint objects used by traffic simulation in sync.
+      if (!Array.isArray(svc.endpoints)) svc.endpoints = [];
+      svc.endpoints = svc.status.readyEndpointsList.map((e) => ({
+        ip: e.ip,
+        nodeName: e.nodeName,
+        targetRef: e.targetRef,
+      }));
 
       if (svc.spec.type === 'LoadBalancer' && !svc.status.loadBalancer) {
         svc.status.loadBalancer = {
