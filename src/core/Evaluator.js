@@ -95,17 +95,23 @@ export class Evaluator {
 
 		}
 
+		// only the builders matching the current target brushes participate in this operation.
+		// Builders retained from a previous call (when fewer targets are provided) keep stale
+		// attribute keys, group indices and index maps that must not leak into this operation
+		// since they are never re-initialized below.
+		const activeBuilders = geometryBuilders.slice( 0, targetBrushes.length );
+
 		// prepare the attribute data buffer information
 		targetBrushes.forEach( ( brush, i ) => {
 
-			geometryBuilders[ i ].initFromGeometry( a.geometry, attributes );
+			activeBuilders[ i ].initFromGeometry( a.geometry, attributes );
 			GeometryUtils.trimAttributes( brush.geometry, attributes );
 
 		} );
 
 		// run the operation to fill the list of attribute data
 		debug.init();
-		performOperation( a, b, operations, triangleSplitter, geometryBuilders, { useGroups } );
+		performOperation( a, b, operations, triangleSplitter, activeBuilders, { useGroups } );
 		debug.complete();
 
 		// get the materials and group ranges
@@ -138,7 +144,7 @@ export class Evaluator {
 		targetBrushes.forEach( ( brush, i ) => {
 
 			const targetGeometry = brush.geometry;
-			geometryBuilders[ i ].buildGeometry( targetGeometry, groups );
+			activeBuilders[ i ].buildGeometry( targetGeometry, groups );
 
 			// assign brush A's transform to the result so the geometry is in a stable position
 			a.matrixWorld.decompose( brush.position, brush.quaternion, brush.scale );
