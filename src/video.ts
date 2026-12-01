@@ -18,8 +18,11 @@ export async function makeVideo(
   signal?: AbortSignal,
   preset?: PresetId,
 ): Promise<{ blob: Blob; duration: number }> {
+  // Bail before any encoder is created if the run was canceled while fonts/module were loading.
+  if (signal?.aborted) throw new DOMException('Render cancelled', 'AbortError');
   const timeline = generateTimeline({ text, lang, mode, preset, seed: (Math.random() * 2 ** 32) >>> 0 });
   await loadFonts();
+  if (signal?.aborted) throw new DOMException('Render cancelled', 'AbortError');
   const blob = await encodeMp4(timeline, { ...VIDEO, watermark: WATERMARK, onProgress, signal });
   return { blob, duration: timeline.duration };
 }

@@ -11,6 +11,7 @@ import { MAX_CHARS, MAX_CHARS_ANY } from './timeline/limits';
 import type { Mode } from './timeline/types';
 import type { PresetId } from './timeline/presets';
 import type { Previews, PreviewSpec } from './preview';
+import { RenderRunManager, type RenderRun } from './render/runs';
 
 /**
  * The video module (renderer + Mediabunny + fonts) loads separately: the page opens instantly
@@ -252,9 +253,9 @@ const shareHint = $<HTMLParagraphElement>('share-hint');
 const secondaryBtn = $<HTMLButtonElement>('sheet-secondary');
 
 let current: { blob: Blob; url: string; mode: Mode } | null = null;
-let rendering = false;
 let overLimit = false;
-let abort: AbortController | null = null;
+/** One slot per render attempt; gives every run an id and an abort signal of its own. */
+const runs = new RenderRunManager();
 
 /**
  * Limits count graphemes, not UTF-16 units (maxlength would count an emoji as 2–11 chars).
@@ -277,8 +278,8 @@ function updateLimit() {
   const mode = modeEl.value as Mode;
   const tooLong = mode === 'breaks' ? ui.breaksTooLong : mode === 'drafts' ? ui.draftsTooLong : ui.grandpaTooLong;
   limitHintEl.textContent = overLimit ? tooLong.replace('{n}', String(limit)) : '';
-  renderBtn.disabled = rendering || overLimit;
-  for (const b of document.querySelectorAll<HTMLButtonElement>('#presets .preset')) b.disabled = rendering;
+  renderBtn.disabled = runs.running || overLimit;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#presets .preset')) b.disabled = runs.running;
   // Second thoughts: the reply is optional (empty → a curt “ok”), so the placeholder explains the mode.
   textEl.required = mode !== 'drafts';
   textEl.placeholder = mode === 'drafts' ? ui.draftsPlaceholder : ui.textPlaceholder;
@@ -380,11 +381,23 @@ function openSheet(state: SheetState) {
   if (!sheet.open) sheet.showModal();
 }
 
-// Closing by any means (×, Cancel, Esc) aborts an in-progress render.
+/** Recycles the blob URL of the current result; safe to call when there is none. */
+function revokeCurrentUrl() {
+  if (current) {
+    URL.revokeObjectURL(current.url);
+    current = null;
+  }
+  previewEl.removeAttribute('src');
+  previewEl.load();
+}
+
+// Closing by any means (×, Cancel, Esc) aborts an in-progress render and frees its URL,
+// so reopening the sheet never keeps an old blob (or an old video element) alive.
 sheet.addEventListener('close', () => {
-  abort?.abort();
+  runs.abort();
   sheetState = null;
   previewEl.pause();
+  revokeCurrentUrl();
   document.documentElement.classList.remove('modal-open');
 });
 sheetCloseBtn.addEventListener('click', () => sheet.close());
@@ -392,6 +405,12 @@ secondaryBtn.addEventListener('click', () => {
   const makeAnother = sheetState?.kind === 'ready';
   sheet.close();
   if (makeAnother) textEl.focus();
+});
+
+// Page unload / bfcache eviction: stop an in-flight encoder and free the current URL.
+window.addEventListener('pagehide', () => {
+  runs.abort();
+  revokeCurrentUrl();
 });
 
 // Language switcher: translate without reloading (text, mode and the finished video stay),
@@ -418,13 +437,17 @@ form.addEventListener('submit', (e) => {
   void makeReply(text, modeEl.value as Mode);
 });
 
-/** Renders a video into the sheet: from the user’s text, or a ready-made preset (then `text` is ignored). */
+/**
+ * Renders a video into the sheet: from the user’s text, or a ready-made preset (then `text` is ignored).
+ *
+ * Each call owns a {@link RenderRun}. Starting again while a render is in flight aborts the
+ * old run (encoder released inside the encode layer) and supersedes it: the old run's progress,
+ * result, error and cleanup are all gated on `run.isCurrent()` so they can never touch the
+ * sheet or buttons the new run is using.
+ */
 async function makeReply(text: string, mode: Mode, preset?: PresetId) {
-  if (rendering) return;
-  rendering = true;
+  const run = runs.start();
   renderBtn.disabled = true;
-  const controller = new AbortController();
-  abort = controller;
   openSheet({ kind: 'rendering', progress: 0 });
 
   const chars = splitGraphemes(text).length;
@@ -433,8 +456,24 @@ async function makeReply(text: string, mode: Mode, preset?: PresetId) {
 
   try {
     const { makeVideo } = await loadVideoModule();
-    const { blob, duration } = await makeVideo(text, lang, mode, setProgress, controller.signal, preset);
+    const { blob, duration } = await makeVideo(
+      text,
+      lang,
+      mode,
+      // Only the run currently shown may write progress into the sheet.
+      (fraction) => {
+        if (run.isCurrent()) setProgress(fraction);
+      },
+      run.signal,
+      preset,
+    );
+    // Abort can win a race with finalization; never show a blob belonging to a canceled run.
+    if (run.signal.aborted) return;
+    // A newer run already owns the sheet: drop this blob without touching its state.
+    // No object URL is created, so there is nothing to leak.
+    if (!run.isCurrent()) return;
 
+    // New successful run: recycle the previous result's object URL before replacing it.
     if (current) URL.revokeObjectURL(current.url);
     current = { blob, url: URL.createObjectURL(blob), mode };
     previewEl.src = current.url;
@@ -453,20 +492,23 @@ async function makeReply(text: string, mode: Mode, preset?: PresetId) {
     }
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      track('render_cancel', { mode, chars, ms: Math.round(performance.now() - started) });
+      // A superseded run's cancellation is bookkeeping, not a user-visible cancel.
+      if (run.isCurrent()) track('render_cancel', { mode, chars, ms: Math.round(performance.now() - started) });
       return;
     }
     console.error(err);
     const unsupported = err instanceof UnsupportedError;
     track('render_fail', { mode, chars, result: unsupported ? 'unsupported' : 'error' });
-    if (sheet.open) {
+    if (run.isCurrent() && sheet.open) {
       sheetState = { kind: 'error', unsupported };
       renderSheet();
     }
   } finally {
-    if (abort === controller) abort = null;
-    rendering = false;
-    updateLimit();
+    // Only the latest run's cleanup may re-enable the buttons; a stale run leaves them alone.
+    if (run.isCurrent()) {
+      runs.end(run);
+      updateLimit();
+    }
   }
 }
 
