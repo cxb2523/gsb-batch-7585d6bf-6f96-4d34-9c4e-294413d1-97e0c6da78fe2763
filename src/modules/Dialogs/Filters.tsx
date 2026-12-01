@@ -10,9 +10,10 @@ import { state } from "~/core/State";
 import { Button, Check, Input, Label, Muted, Range, Select } from "~/ui/Button";
 import { Dialog, FieldLabel, openDialog, Row, Section } from "~/ui/Dialog";
 import { useEffect, useMemo, useRef, useState, type FC, type ReactNode } from "react";
+import { useSignals } from "@preact/signals-react/runtime";
 import styled from "styled-components";
 
-import { applyFilter, toColor, filterTarget, SCOPES, type Scope } from "~/core/FilterOperations";
+import { applyFilter, filterableCel, FilterPreviewSession, SCOPES, toColor, type Scope } from "~/core/FilterOperations";
 export { applyFilter, toColor, SCOPES, type Scope } from "~/core/FilterOperations";
 
 const ChannelRow: FC<{ value: Channels; onChange: (c: Channels) => void; }> = ({ value, onChange }) => (
@@ -40,22 +41,26 @@ const FilterDialog: FC<{
   const [ch, setCh] = useState<Channels>(initial ?? ALL_CHANNELS);
   const [scope, setScope] = useState<Scope>(sprite.range ? 'range' : 'cel');
   const [preview, setPreview] = useState(true);
+  useSignals();
 
-  // Live preview of the current cel, recomputed shortly after the last change
+  // Live preview of the current cel, through the same FilterTarget path the apply uses.
+  // The session is recreated for another document so its stale result can never survive a tab switch;
+  // a switched layer/frame, another selection, tiled mode or changed parameters all recompute from
+  // that cel's own pixels, so what is shown keeps matching what "apply" would write.
+  const session = useMemo(() => new FilterPreviewSession(), [sprite]);
   useEffect(() => {
-    if (!preview) { state.filterPreview = null; return; }
-    if (!sprite.getCel()) return;
-    const cel = sprite.canvasPixels();
-    const t = setTimeout(() => {
-      state.filterPreview = { layer: sprite.layer, frame: sprite.frame, data: run(filterTarget(cel, sprite.layer), ch) };
-    }, 60);
-    return () => clearTimeout(t);
-  }, [preview, ch, ...deps]);
-  useEffect(() => () => { state.filterPreview = null; }, []);
+    // A floating selection or a locked/hidden cel has no honest preview: applying would merge or skip it
+    if (!preview || sprite.floating || !filterableCel(sprite, sprite.layer, sprite.frame)) { session.clear(); return; }
+    // Each change drops the previous result before recomputing, so no stale pixels stay on screen
+    session.schedule(run, ch, () => preview);
+  }, [preview, ch, session, sprite, sprite.layer, sprite.frame, sprite.version, sprite.mask, state.tiledX, state.tiledY, ...deps]);
+  // Closing the dialog leaves no preview behind
+  useEffect(() => () => session.clear(), [session]);
 
   return (
     <Dialog title={title} onClose={close} submitLabel={t('common.apply')} onSubmit={() => {
-      state.filterPreview = null;
+      // The confirmed result replaces the preview before pixels change; nothing is left over
+      session.clear();
       applyFilter(title, run, scope, ch);
     }}>
       {children}

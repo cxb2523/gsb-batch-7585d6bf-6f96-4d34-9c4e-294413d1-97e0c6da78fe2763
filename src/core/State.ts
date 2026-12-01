@@ -18,6 +18,7 @@ import {
 import type { Bitmap } from "~/core/Image";
 import { Mask, type SelectMode } from "~/core/Mask";
 import type { TilesetMode } from "~/core/Tilemap";
+import type { FilterPreview } from "~/core/FilterOperations";
 import { historyLimits, Sprite, type Guide, type Range, type RangeClip } from "~/core/Sprite";
 import { prop, reactive } from "@vicimpa/decorators";
 import { batch, effect, untracked } from "@preact/signals-react";
@@ -362,7 +363,7 @@ export class State {
   /** Transient message near the status bar */
   @prop tip = '';
   /** Live filter preview replacing one cel while a filter dialog is open */
-  @prop filterPreview: { layer: number; frame: number; data: Uint32Array; } | null = null;
+  @prop filterPreview: FilterPreview | null = null;
   @prop opacity = 255;
   @prop pixelPerfect = false;
   @prop filled = false;

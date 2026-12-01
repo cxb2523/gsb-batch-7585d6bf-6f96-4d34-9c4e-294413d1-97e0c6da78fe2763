@@ -39,7 +39,7 @@ const ColorModeDialog: FC<{ close: () => void; }> = ({ close }) => {
     const t = setTimeout(() => {
       const data = sprite.canvasPixels();
       convertPixels(data, sprite.width, sprite.height, mode, sprite.palette, dither, amount / 100);
-      state.filterPreview = { layer: sprite.layer, frame: sprite.frame, data };
+      state.filterPreview = { sprite, layer: sprite.layer, frame: sprite.frame, data };
     }, 60);
     return () => clearTimeout(t);
   }, [mode, dither, amount, preview]);

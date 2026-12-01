@@ -669,7 +669,9 @@ export const View: FC = () => {
     }
 
     const fp = state.filterPreview;
-    if (fp && fp.frame === sprite.frame) override = { layer: fp.layer, data: fp.data };
+    // Ignore stale previews: another document, or a cel that no longer exists, must not be painted
+    if (fp && (!fp.sprite || fp.sprite === sprite) && fp.frame === sprite.frame && !!sprite.layers[fp.layer]?.cels[fp.frame])
+      override = { layer: fp.layer, data: fp.data };
     // While a stroke paints one layer, the layers below and above it are composited once
     sprite.focusLayer = s && pressed.current !== null && PAINT_TOOLS.includes(tool) ? sprite.layer : null;
     const image = sprite.render(sprite.frame, undefined, override);
