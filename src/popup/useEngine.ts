@@ -48,6 +48,8 @@ export interface TabState extends TabInfo {
   bands: Band[];
   gain: number;
   activePreset: string;
+  /** The engine's per-tab runtime bypass flag, mirrored from the status report. */
+  bypassed: boolean;
 }
 // Rebuild a tab's bands from the engine's eqFilters (defensive sanitize).
 const toBands = (eqFilters: any[]): Band[] =>
@@ -231,6 +233,13 @@ export function useEngine() {
   // bypass or an A/B slot later. Ephemeral by design: it is never written to storage, and it dies
   // with the popup. See src/lib/edit-state.ts for why it holds no copy of the curve.
   const previewRef = useRef<Preview>(NO_PREVIEW);
+  /**
+   * The bypass toggle this popup sent that the engine has not confirmed yet. While one is
+   * outstanding, the bypass flag in a status broadcast is an echo from BEFORE the toggle —
+   * adopting it would flip the badge back for a round trip, or resurrect a bypass the user
+   * just lifted. null means "no toggle in flight, the engine's flag is authoritative".
+   */
+  const bypassPendingRef = useRef<boolean | null>(null);
   /**
    * The ONLY way to change what the engine is previewing.
    *
@@ -447,10 +456,28 @@ export function useEngine() {
         host: t.host || '',
         bands: toBands(t.eqFilters),
         gain: typeof t.gain === 'number' ? t.gain : 1,
-        activePreset: t.activePreset || ''
+        activePreset: t.activePreset || '',
+        bypassed: !!t.bypassed
       }));
       tabsRef.current = list;
       setTabs(list);
+      // The engine owns per-tab bypass at runtime; the popup mirrors the ACTIVE tab's flag so
+      // a popup reopened over a bypassed tab shows what it found. This runs BEFORE
+      // applyEverywhere so an adopted bypass holds the active tab out of the audio push.
+      const activeEntry = activeIdRef.current != null ? list.find((t) => t.id === activeIdRef.current) : undefined;
+      if (activeEntry) {
+        if (bypassPendingRef.current !== null) {
+          // Our own toggle is in flight; only its confirmation clears it. A broadcast already
+          // on its way when we toggled carries the OLD flag and must not be adopted.
+          if (activeEntry.bypassed === bypassPendingRef.current) bypassPendingRef.current = null;
+        } else if (activeEntry.bypassed && !isBypassed(previewRef.current)) {
+          setPreview(previewForBypass(io.flatBands()));
+        } else if (!activeEntry.bypassed && isBypassed(previewRef.current)) {
+          // The capture underneath the bypass went away and came back (re-capture starts
+          // un-bypassed) — the runtime override is gone even if the popup missed the gap.
+          setPreview(NO_PREVIEW);
+        }
+      }
       // A live capture on the active tab settles the question: drop any reason we were showing.
       if (activeIdRef.current != null && list.some((t) => t.id === activeIdRef.current)) {
         setSkipReason(null);
@@ -942,6 +969,9 @@ export function useEngine() {
     // that just happened is the tab disappearing underneath the drag.
     flushPendingCommit();
     interacting.current = false;
+    // The bypass died with the capture (a re-capture starts un-bypassed), and with it any
+    // toggle the engine will never confirm — a stuck pending flag would block adoption.
+    bypassPendingRef.current = null;
     setPreview(NO_PREVIEW);
   }, [captureState, flushPendingCommit]);
 
@@ -990,10 +1020,16 @@ export function useEngine() {
 
     setPreview(previewForBypass(io.flatBands()));
     const id = activeIdRef.current;
-    // No activePreset in the payload: the engine only overwrites the label when it is defined, so
-    // the tab keeps showing which preset it is on while muted-flat.
-    if (id != null) io.toOffscreen('applySettings', { tabId: id, eqFilters: io.flatBands(), gain: sentGain(gainRef.current, io.flatBands()) });
-  }, [setPreview]);
+    if (id != null) {
+      // The engine owns the flattening: it glides the eleven filters to 0 dB while KEEPING the
+      // tab's stored curve, so leaving bypass restores exactly what the tab had. The popup only
+      // re-sends the master volume — uncompensated, because Auto Gain has nothing to compensate
+      // on a flat curve, and still flowing, because bypass is not a mute.
+      bypassPendingRef.current = true;
+      io.toOffscreen('setBypass', { tabId: id, on: true });
+      io.toOffscreen('modifyGain', { tabId: id, gain: sentGain(gainRef.current, io.flatBands()) });
+    }
+  }, [setPreview, sentGain]);
   // --- bypass:on:end --------------------------------------------------------------------------
 
   /**
@@ -1023,6 +1059,14 @@ export function useEngine() {
       recordJournal(true);
       commitTarget(bandsRef.current, gainRef.current, activeRef.current);
     } else applyEverywhere(tabsRef.current); // commitTarget does its own applyEverywhere
+    // Lift the bypass in the engine AFTER the pushes above: they land the (possibly just
+    // committed) curve in the engine's stored bands while its filters still hold at 0 dB, so
+    // this one message ramps the tab straight to the curve it should now play.
+    const id = activeIdRef.current;
+    if (id != null) {
+      bypassPendingRef.current = false;
+      io.toOffscreen('setBypass', { tabId: id, on: false });
+    }
   }, [applyEverywhere, commitTarget, recordJournal, setPreview]);
 
   const toggleAutoGain = useCallback(() => {

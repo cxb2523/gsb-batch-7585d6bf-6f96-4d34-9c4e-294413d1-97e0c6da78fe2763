@@ -6,6 +6,19 @@ All notable changes to Umbra EQ are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.5.1] — 2026-12-02
+
+### Changed
+
+- **Bypass is now engine-side per-tab state.** The popup's Bypass button sends a `setBypass`
+  message instead of pushing a flattened curve: the offscreen engine glides the tab's eleven
+  biquads to 0 dB (smoothed, click-free) while keeping the stored curve, so leaving bypass
+  restores exactly what the tab had — including edits resolved while it was bypassed. The
+  shared lookahead limiter stays in the mix and is never reset by a toggle. Bypass remains a
+  draft mode (nothing is persisted while it is on), is reported per tab in the engine status
+  so a reopened popup shows it, and dies with the capture: a re-captured tab starts
+  un-bypassed from its saved curve.
+
 ## [2.5.0] — 2026-11-08
 
 Prepared release candidate. Chrome Web Store publication is tracked separately in

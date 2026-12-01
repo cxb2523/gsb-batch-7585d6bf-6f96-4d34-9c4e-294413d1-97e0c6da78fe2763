@@ -29,7 +29,7 @@ beforeEach(async () => {
       onMessage: listener('message'), onInstalled: listener('installed'),
       sendMessage: vi.fn((m: any, cb?: any) => {
         messages.push(structuredClone(m));
-        const response = m.type === 'getStatus' ? { type: 'workspaceStatus', build: '2.5.0', tabs: structuredClone(captured) } : undefined;
+        const response = m.type === 'getStatus' ? { type: 'workspaceStatus', build: '2.5.1', tabs: structuredClone(captured) } : undefined;
         if (cb) cb(response);
         return Promise.resolve(response);
       })
@@ -62,8 +62,8 @@ describe('worker capture lifecycle', () => {
     expect(chromeMock.offscreen.closeDocument).toHaveBeenCalledOnce();
     finishClose(); await flush();
     expect(chromeMock.offscreen.createDocument).toHaveBeenCalledOnce();
-    expect(first).toHaveBeenCalledWith({ ok: true, build: '2.5.0' });
-    expect(second).toHaveBeenCalledWith({ ok: true, build: '2.5.0' });
+    expect(first).toHaveBeenCalledWith({ ok: true, build: '2.5.1' });
+    expect(second).toHaveBeenCalledWith({ ok: true, build: '2.5.1' });
   });
 
   it('does not let a delayed Stop cancel a later manual Start', async () => {

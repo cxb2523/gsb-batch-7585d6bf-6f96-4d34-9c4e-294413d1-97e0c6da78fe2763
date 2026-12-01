@@ -238,14 +238,23 @@ describe('cross-file invariants', () => {
     expect(appSrc, 'the graph needs the flag to show what is audible').toContain('bypassed={eng.bypassed}');
   });
 
-  it('a bypassed tab is sent flat, and a drag is not sent to it at all', () => {
+  it('a bypassed tab is bypassed in the engine, and a drag is not sent to it at all', () => {
+    // Bypass is the ENGINE's runtime state, driven by a message — the popup must not flatten the
+    // curve itself, because the engine keeps the stored curve so the bypass can be lifted back
+    // to exactly it, and so the status report can carry the flag that a reopened popup adopts.
     const enter = useEngineSrc.match(/--- bypass:on:start[\s\S]*?--- bypass:on:end/)?.[0] ?? '';
-    expect(enter, 'entering bypass must send a flat curve').toContain('eqFilters: io.flatBands()');
-    // Bypass must not mute: it silences the equalizer, not the user's volume. It goes through
-    // sentGain like every other push, which on a flat curve is the identity — Auto Gain has
-    // nothing to compensate for when nothing is being boosted.
-    expect(enter, 'and must keep the master volume it found').toContain('gainRef.current');
+    expect(enter, 'entering bypass must message the engine, not push a flat curve').toContain("toOffscreen('setBypass', { tabId: id, on: true })");
+    expect(enter, 'the flattening belongs to the engine now').not.toContain('eqFilters');
+    // Bypass must not mute: it silences the equalizer, not the user's volume. The master gain
+    // keeps flowing through modifyGain — uncompensated, because Auto Gain has nothing to
+    // compensate for when nothing is being boosted.
+    expect(enter, 'and must keep the master volume it found').toContain("toOffscreen('modifyGain', { tabId: id, gain: sentGain(gainRef.current,");
     expect(enter, 'bypass is not a mute').not.toMatch(/gain: 0[,\s}]/);
+
+    // Lifting the bypass is the same message with the flag off — after the curve has been
+    // pushed back, so the engine ramps straight to it.
+    const leave = useEngineSrc.match(/const leaveBypass = useCallback\([\s\S]*?\n  \}, \[/)?.[0] ?? '';
+    expect(leave, 'leaving bypass must lift it in the engine').toContain("toOffscreen('setBypass', { tabId: id, on: false })");
 
     // The live handlers each push their own message and never consulted the preview, so the guard
     // has to be at those two sites. Only the eleven filters are gated: modifyGain keeps flowing,

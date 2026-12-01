@@ -61,7 +61,7 @@ export function persistsNow(preview: Preview): boolean {
  *
  * Deliberately about the BANDS and not about messages in general: the master volume keeps flowing
  * while bypassed, because "bypass the EQ" means the equalizer and not the user's volume — the same
- * reason toggleBypass sends the current gain along with its flat curve.
+ * reason toggleBypass re-sends the current gain alongside the engine's bypass message.
  */
 export function sendsBandsToActiveTab(preview: Preview): boolean {
   return !isBypassed(preview);

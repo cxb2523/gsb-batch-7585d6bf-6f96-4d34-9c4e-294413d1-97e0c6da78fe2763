@@ -8,13 +8,18 @@
 // and pushes them through 'applySettings'. This script builds/holds per-tab chains
 // and reports status + FFT back to the popup. The service worker supplies resolved settings
 // with capture startup. A shared lookahead limiter bounds the mixed output of every tab.
+//
+// Bypass is per-tab RUNTIME state ('setBypass'): the chain stays wired and the shared
+// limiter keeps protecting the mix — only the eleven biquad gains glide to 0 dB, so the
+// tab plays unshaped while its curve stays editable and stored. It is never persisted and
+// dies with the capture: a re-captured tab starts un-bypassed from its saved curve.
 
 const NUM_FILTERS = 11;
 const DEFAULT_FREQUENCIES = [20, 40, 80, 160, 320, 640, 1280, 2560, 5120, 10240, 20480];
 const DEFAULT_Q = 0.7071; // Butterworth
 
 // Bump on every change so the popup can detect a STALE service worker / offscreen.
-const BUILD = '2.5.0';
+const BUILD = '2.5.1';
 
 // --- Logging: ring buffer + console, so diagnostics can be exported later. ---
 const DEBUG = false; // flip to true only for local diagnostics
@@ -42,7 +47,7 @@ let outputAnalyzers = [];
 let outputTimeBuf = null;
 let engineFailure = '';
 // tabId -> { stream, source, preGain, filters[11], postGain, analyzer,
-//            lastAnalyzerUse, host, tab, bands[11], gain, presetName }
+//            lastAnalyzerUse, host, tab, bands[11], gain, presetName, bypassed }
 const streams = {};
 // tabId -> unique token for a getUserMedia in flight. A disconnect (or a newer capture for the same
 // tab) replaces/removes the token so startCapture stops the freshly-acquired stream instead of
@@ -123,8 +128,9 @@ function readOutputPeak() {
 }
 
 // Build a fresh chain for one tab from a bands[] + master gain.
-// Static chain (wired once): a biquad at 0 dB is transparent, so we never bypass
-// filters at runtime — live disconnect/reconnect is a classic click source.
+// Static chain (wired once): a biquad at 0 dB is transparent, so bypass is a smooth gain
+// glide to 0 dB on every filter — never a disconnect/reconnect, which is a classic click
+// source and would also yank the tab's signal out from under the shared limiter.
 function buildChain(entry, bands, gain) {
   const pre = audioContext.createGain();
   pre.gain.value = 1;
@@ -214,6 +220,9 @@ async function startCapture(streamId, tab, settings) {
       bands,
       gain,
       presetName: typeof settings?.activePreset === 'string' ? settings.activePreset : '',
+      // Bypass never survives a capture: it is runtime state owned by this chain, so a
+      // re-captured tab comes back playing its saved curve, not a stale bypass.
+      bypassed: false,
       analyzer: null,
       lastAnalyzerUse: 0
     };
@@ -301,6 +310,30 @@ function modifyGain(m) {
   e.gain = g;
 }
 
+// Per-tab bypass. The chain stays wired and the tab keeps flowing into the shared
+// limiter — only the eleven biquad gains glide to 0 dB (a 0 dB biquad is transparent,
+// so the tab plays unshaped). The stored curve (e.bands) is left alone, so lifting the
+// bypass ramps back to exactly what the tab had — including edits resolved while it was
+// bypassed, which applyToEntry keeps landing in e.bands. The limiter is deliberately NOT
+// reset here: other tabs are mixed through it, and a smooth glide lets its envelope
+// follow instead of snapping.
+function setBypass(tabId, on) {
+  const e = streams[tabId];
+  if (!e) return;
+  const next = !!on;
+  if (e.bypassed === next) return; // a repeated toggle must not re-trigger the glide
+  e.bypassed = next;
+  for (let i = 0; i < NUM_FILTERS; i++) {
+    const filter = e.filters[i];
+    if (!filter) continue;
+    const g = next ? 0 : e.bands[i].g;
+    setParamSmooth(filter.gain, g);
+    filter.__t = { f: filter.__t.f, g, q: filter.__t.q };
+  }
+  dlog('tab', tabId, next ? 'BYPASSED (playing unshaped)' : 'bypass lifted');
+  broadcastStatus();
+}
+
 // Core: write a whole bands list + gain into one tab's chain.
 function applyToEntry(e, list, gain, presetName) {
   if (presetName !== undefined) e.presetName = presetName || '';
@@ -312,10 +345,13 @@ function applyToEntry(e, list, gain, presetName) {
     const f = clampFrequency(raw.frequency ?? raw.f ?? DEFAULT_FREQUENCIES[i]);
     const g = clampFilterGain(raw.gain ?? raw.g ?? 0);
     const q = clampQ(raw.q ?? raw.Q ?? DEFAULT_Q);
+    // The stored curve always tracks, but a bypassed tab HEARS flat: its gains hold at
+    // 0 dB until setBypass lifts the bypass and ramps to whatever landed here meanwhile.
+    const audible = e.bypassed ? 0 : g;
     setParamSmooth(filter.frequency, f);
-    setParamSmooth(filter.gain, g);
+    setParamSmooth(filter.gain, audible);
     setParamSmooth(filter.Q, q);
-    filter.__t = { f, g, q };
+    filter.__t = { f, g: audible, q };
     e.bands[i] = { f, g, q };
   }
   if (gain != null) {
@@ -354,7 +390,8 @@ async function buildStatus() {
     url: e.tab.url,
     eqFilters: e.bands.map((b, i) => ({ frequency: b.f, gain: b.g, q: b.q, type: typeOf(i) })),
     gain: e.gain,
-    activePreset: e.presetName || ''
+    activePreset: e.presetName || '',
+    bypassed: !!e.bypassed // per-tab runtime flag, so a reopened popup shows what it found
   }));
 
   return {
@@ -494,6 +531,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         break;
       case 'modifyGain':
         modifyGain(message);
+        break;
+      case 'setBypass':
+        setBypass(message.tabId, message.on);
         break;
       case 'applySettings':
         applySettings(message);

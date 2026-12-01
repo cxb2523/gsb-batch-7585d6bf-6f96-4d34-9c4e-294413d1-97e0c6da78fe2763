@@ -84,9 +84,9 @@ export function previewForBypass(flat: Band[]): Preview {
 //
 // engineBandsFor answered "what should the ACTIVE tab play". THAT QUESTION HAS NO SINGLE OWNER
 // TODAY. Three places decide it separately: applyEverywhere SKIPS the active tab while a preview
-// is on, onBandsLive sends the editing buffer, and toggleBypass sends flat. They agree only
-// because whoever set the preview already pushed the matching curve; nothing holds them together,
-// and a change that made bypass inaudible left the whole suite green.
+// is on, onBandsLive sends the editing buffer, and toggleBypass messages the engine's own bypass
+// state. They agree only because whoever set the preview already told the engine what to do;
+// nothing holds them together, and a change that made bypass inaudible left the whole suite green.
 //
 // Giving that question one owner means making applyEverywhere send to the active tab instead of
 // skipping it, which is a change to how bypass works rather than a cleanup — so it belongs to the

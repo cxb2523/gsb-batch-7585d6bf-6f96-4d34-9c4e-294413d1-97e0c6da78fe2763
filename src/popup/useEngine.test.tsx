@@ -27,7 +27,7 @@ beforeEach(() => {
   full = false; copied = ''; rejectRules = false; rejectClearGlobal = false; messages = [];
   local = { DEFAULT_EQ: { filters: io.flatBands().map(b => ({ f: b.frequency, g: b.gain, q: b.q })), gain: 1 } };
   sync = { RULES: [] };
-  live = [{ id: 1, host: 'example.com', url: 'https://example.com/', title: 'Example', gain: 1, eqFilters: io.flatBands(), activePreset: '' }];
+  live = [{ id: 1, host: 'example.com', url: 'https://example.com/', title: 'Example', gain: 1, eqFilters: io.flatBands(), activePreset: '', bypassed: false }];
   runtimeListeners = new Set(); storageListeners = new Set();
   const area = (name: 'sync' | 'local') => ({
     get: async (key: string | null) => { const data = name === 'sync' ? sync : local; return clone(key == null ? data : { [key]: data[key] }); },
@@ -59,6 +59,9 @@ beforeEach(() => {
         const tab = live.find(t => t.id === m.tabId);
         if (m.type === 'applySettings' && tab) Object.assign(tab, { eqFilters: clone(m.eqFilters), gain: m.gain, activePreset: m.activePreset ?? tab.activePreset });
         if (m.type === 'modifyGain' && tab) tab.gain = m.gain;
+        // The engine owns bypass: it glides the filters to flat itself and keeps the stored
+        // curve, so the mock only records the flag — eqFilters deliberately stays put.
+        if (m.type === 'setBypass' && tab) tab.bypassed = !!m.on;
         const answer = m.type === 'getActiveTab' ? { id: 1, host: 'example.com', title: 'Example', capturable: true }
           : m.type === 'getStatus' ? { type: 'workspaceStatus', build: io.BUILD, tabs: clone(live), sampleRate: 44100 } : undefined;
         if (cb) cb(answer);
@@ -77,17 +80,57 @@ describe('useEngine storage and lifecycle integration', () => {
     act(() => hook.result.current.toggleBypass());
     await settle(50);
     expect(hook.result.current.bypassed).toBe(true);
-    expect(live[0].eqFilters[2].gain).toBe(0);
+    // The popup tells the engine to bypass; it does not push a flattened curve itself, and no
+    // queued live edit may land after the bypass message — the engine owns the audio from here.
+    const bypassAt = messages.findIndex(m => m.type === 'setBypass');
+    expect(bypassAt).toBeGreaterThan(-1);
+    expect(messages[bypassAt]).toMatchObject({ target: 'offscreen', tabId: 1, on: true });
+    expect(messages.slice(bypassAt + 1).filter(m => m.type === 'applySettings')).toEqual([]);
+    expect(live[0].bypassed).toBe(true);
   });
 
   it('keeps master gain uncompensated while the equalizer is bypassed', async () => {
     local.AUTO_GAIN = true;
     local.DEFAULT_EQ.filters[2].g = 6;
     const hook = await setup();
+    expect(live[0].gain).toBeCloseTo(10 ** (-6 / 11 / 20)); // compensated while shaped
     act(() => hook.result.current.toggleBypass());
+    expect(live[0].gain).toBe(1); // uncompensated the moment the curve stops playing
     act(() => hook.result.current.onGainLive(1.1)); await settle(50);
-    expect(live[0].eqFilters[2].gain).toBe(0);
     expect(live[0].gain).toBeCloseTo(1.1);
+    expect(live[0].bypassed).toBe(true);
+  });
+
+  it('reflects an engine-side bypass when the popup reopens, and lifts it by message', async () => {
+    live[0].bypassed = true; // bypassed in a previous popup session; the engine still is
+    const hook = await setup();
+    expect(hook.result.current.bypassed).toBe(true);
+    // Once the flag is adopted, further status broadcasts must not push bands to the tab:
+    // the engine already has the curve and holds its filters at 0 dB.
+    const sent = messages.length;
+    act(broadcast);
+    await settle();
+    expect(messages.slice(sent).filter(m => m.type === 'applySettings' && m.tabId === 1)).toEqual([]);
+    act(() => hook.result.current.toggleBypass());
+    await settle();
+    expect(hook.result.current.bypassed).toBe(false);
+    expect(messages).toContainEqual({ target: 'offscreen', type: 'setBypass', tabId: 1, on: false });
+    // Nothing was shaped, so leaving bypass writes nothing.
+    expect(local.EDIT_JOURNAL).toBeUndefined();
+    expect(local.DEFAULT_EQ.filters.every((b: any) => b.g === 0)).toBe(true);
+  });
+
+  it('writes nothing when bypass is toggled on and off without an edit', async () => {
+    local.DEFAULT_EQ.filters[2].g = 6;
+    const hook = await setup();
+    act(() => hook.result.current.toggleBypass());
+    act(() => hook.result.current.toggleBypass());
+    await settle(300);
+    expect(hook.result.current.bypassed).toBe(false);
+    expect(messages).toContainEqual({ target: 'offscreen', type: 'setBypass', tabId: 1, on: true });
+    expect(messages).toContainEqual({ target: 'offscreen', type: 'setBypass', tabId: 1, on: false });
+    expect(local.DEFAULT_EQ.filters[2].g).toBe(6); // the saved profile never saw the bypass
+    expect(local.EDIT_JOURNAL).toBeUndefined();
   });
 
   it('pauses new edits while saving the current sound for a site', async () => {
@@ -365,7 +408,10 @@ describe('useEngine storage and lifecycle integration', () => {
     await settle();
     expect(hook.result.current.bypassed).toBe(true);
     expect(hook.result.current.bands[2].gain).toBe(9);
-    expect(live[0].eqFilters[2].gain).toBe(0);
+    // The bypassed tab keeps its last-pushed curve in the engine (flat playback is the engine's
+    // own glide now); the OTHER captured tab still follows the preset change.
+    expect(live[0].eqFilters[2].gain).toBe(6);
+    expect(live[0].bypassed).toBe(true);
     expect(live[1].eqFilters[2].gain).toBe(12);
   });
 
