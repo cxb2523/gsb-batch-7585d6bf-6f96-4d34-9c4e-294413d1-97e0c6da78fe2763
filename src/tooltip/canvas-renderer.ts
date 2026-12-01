@@ -27,6 +27,12 @@ const LEGEND_PADDING = 4;
  * - Tooltip box with formatted values
  */
 export class CanvasTooltipRenderer implements TooltipRenderer {
+    /**
+     * Whether {@link destroy} has been called. A destroyed renderer ignores any
+     * further render requests.
+     */
+    private destroyed: boolean = false;
+
     constructor(
         private readonly graph: BasicGraph,
         private readonly options: RequiredTooltipOptions
@@ -36,7 +42,7 @@ export class CanvasTooltipRenderer implements TooltipRenderer {
      * Render the tooltip with the current state.
      */
     render(state: TooltipState): void {
-        if (!state.active) return;
+        if (this.destroyed || !state.active) return;
 
         const { ctx } = this.graph;
 
@@ -288,9 +294,10 @@ export class CanvasTooltipRenderer implements TooltipRenderer {
     }
 
     /**
-     * Cleanup resources (no-op for canvas renderer).
+     * Release the renderer. After this call the renderer no longer draws,
+     * ensuring a torn-down graph can never paint another overlay.
      */
     destroy(): void {
-        // No cleanup needed for canvas renderer
+        this.destroyed = true;
     }
 }

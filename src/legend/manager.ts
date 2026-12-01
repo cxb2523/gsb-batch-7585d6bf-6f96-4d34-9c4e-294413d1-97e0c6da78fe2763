@@ -44,10 +44,27 @@ class LegendManager {
 
     /**
      * @since v0.0.1 The required space for the legend box to be drawn.
+     *
+     * This value is recomputed every time the legend is synchronised with the
+     * graph's current data (see {@link LegendManager.syncData}), so it always
+     * reflects the data sources that are currently on the graph.
      */
-    public requiredSpace: number;
+    public requiredSpace: number = 0;
+
+    /**
+     * The legend entries currently being rendered. This is refreshed from the
+     * graph's {@link DataManager} on every draw so that removed or added lines
+     * are reflected in the legend.
+     */
+    private data: DataSource[] = [];
 
     private readonly boxSize: number;
+
+    /**
+     * Set to `true` once {@link LegendManager.destroy} has been called. A
+     * destroyed manager no longer draws or updates itself.
+     */
+    private destroyed: boolean = false;
 
     /**
      * Constructor for a legend manager object. This object is responsible for drawing the legend
@@ -58,7 +75,7 @@ class LegendManager {
      */
     public constructor(
         private readonly graph: BasicGraph,
-        private readonly data: DataSource[]
+        data: DataSource[]
     ) {
         this.position = this.graph.options.legend?.position ?? "top";
         this.alignment = this.graph.options.legend?.alignment ?? "center";
@@ -68,28 +85,58 @@ class LegendManager {
             this.graph.options.labelFontSize ?? config.axisLabelFontSize;
         this.boxSize = labelFontSize + 4; // 2px padding each side
 
+        this.syncData(data);
+    }
+
+    /**
+     * Synchronise the legend entries with the graph's current data sources and
+     * recompute the space required to draw the legend.
+     *
+     * This is invoked on every `draw()` so the legend always converges to the
+     * currently plotted data: entries are removed/added together with their
+     * lines and {@link requiredSpace} is recalculated from scratch instead of
+     * accumulating across redraws.
+     *
+     * @param data - The data sources the legend should describe.
+     */
+    public syncData(data: DataSource[]): void {
+        if (this.destroyed) {
+            return;
+        }
+
+        this.data = [...data];
+        this.requiredSpace = this.#calculateRequiredSpace();
+    }
+
+    /**
+     * Compute the space the legend needs based solely on the currently
+     * synchronised data. This is a pure calculation: it does not mutate any
+     * state, so calling it repeatedly never accumulates padding.
+     */
+    #calculateRequiredSpace(): number {
         switch (this.position) {
             // @@Todo: if the `title` position changes here, we may or may not need to
             // account for the `base` padding, since it means that the drawn legend
             // item is between the title and the graph area.
             case "top":
-                this.requiredSpace = this.boxSize;
-                break;
+                return this.boxSize;
             case "bottom":
                 // We need to account for the offset of the `base` padding that is
                 // applied to the graph.
-                this.requiredSpace = this.boxSize + this.graph.padding.base;
-                break;
+                return this.boxSize + this.graph.padding.base;
             case "left":
             case "right": {
                 // determine the relevant size that the padding needs to increase by based on the position
                 // of the legend. If the orientation of the legend is vertical, only the 'max width' matters,
                 // and if the orientation is horizontal, only the height of the legend matters.
+                if (this.data.length === 0) {
+                    return 0;
+                }
+
                 const longestItem = arrays.longest(
                     this.data.map((item) => item.label)
                 );
-                this.requiredSpace = this.getRequiredSpaceFor(longestItem);
-                break;
+                return this.getRequiredSpaceFor(longestItem);
             }
         }
     }
@@ -138,8 +185,16 @@ class LegendManager {
 
     /**
      * Function that draws this component.
+     *
+     * The entries drawn are the ones last synchronised via {@link syncData},
+     * which `BasicGraph.draw()` invokes with the graph's current data before
+     * every redraw.
      */
     draw() {
+        if (this.destroyed || this.data.length === 0) {
+            return;
+        }
+
         let { orientation, xBegin, yBegin } = (() => {
             switch (this.position) {
                 case "top": {
@@ -298,6 +353,16 @@ class LegendManager {
                 yBegin += requiredSpaces[idx];
             }
         }
+    }
+
+    /**
+     * Tear down the legend manager. After destruction the manager ignores any
+     * further data synchronisations and draw requests.
+     */
+    destroy(): void {
+        this.destroyed = true;
+        this.data = [];
+        this.requiredSpace = 0;
     }
 }
 

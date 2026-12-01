@@ -283,6 +283,19 @@ class BasicGraph {
      */
     private isAnimating: boolean = false;
 
+    /**
+     * The id of the pending line-animation frame, or `null` when no frame is
+     * scheduled. Tracked so it can be cancelled in {@link BasicGraph.destroy}.
+     */
+    private animationFrameId: number | null = null;
+
+    /**
+     * Set to `true` once {@link BasicGraph.destroy} has been invoked. When
+     * destroyed, any residual callback (event handlers, animation frames) is a
+     * no-op and can never trigger another `draw()`.
+     */
+    private destroyed: boolean = false;
+
     lengths: Lengths = {
         xBegin: 0,
         yBegin: 0,
@@ -323,16 +336,11 @@ class BasicGraph {
         this.axisManager = new AxisManager(this);
 
         // 1. Initial padding configuration. This is a rudimentary padding setup, the actual
-        // calculation of padding is done in `calculatePadding()`.
-        const base = this.options.padding ?? DEFAULT_PADDING;
-        this.padding = {
-            base,
-            top: base * 2,
-            left: base * 2,
-            right: base,
-            bottom: base * 2,
-            textPadding: 4,
-        };
+        // calculation of padding is done in `calculatePadding()`. The same base values are
+        // re-applied at the start of every `draw()` via `#resetPadding()` so that the legend
+        // (and other dynamic elements) are measured against a clean state instead of
+        // accumulating padding across redraws.
+        this.padding = this.#createBasePadding();
 
         // 2. Initialise the `LegendManager` if legends are enabled.
         //
@@ -364,26 +372,7 @@ class BasicGraph {
         // Subtract a 1 from each length because we actually don't need to worry about the first
         // iteration. Having an extra pole will make the square size less than it should be, We're
         // actually only really concerned about how many 'gaps' there are between each item
-        this.gridRectSize = {
-            x:
-                this.lengths.xLength /
-                (this.axisManager.xAxis.scaleLabels.length - 1),
-            y:
-                this.lengths.yLength /
-                (this.axisManager.yAxis.scaleLabels.length - 1),
-        };
-
-        // if 'strict' grid mode is enabled, we select the smallest grid size out of x and y
-        // and set this to being the grid size lengths
-        if (this.options.grid?.strict) {
-            const gridRectLength = Math.min(
-                this.gridRectSize.x,
-                this.gridRectSize.y
-            );
-
-            this.gridRectSize.x = gridRectLength;
-            this.gridRectSize.y = gridRectLength;
-        }
+        this.gridRectSize = this.#calculateGridRectSize();
 
         // Calculate all the necessary length the graph requires to draw itself.
         this.calculateLengths();
@@ -401,6 +390,10 @@ class BasicGraph {
      * is used as a label instead.
      * */
     removeLineByLabel(label: string) {
+        if (this.destroyed) {
+            return;
+        }
+
         let foundLine = false;
 
         for (let k = 0; k < this.dataManager.data.length; k++) {
@@ -627,6 +620,76 @@ class BasicGraph {
         return lines;
     }
 
+    /**
+     * Build the initial (base) padding values. These are the starting point for
+     * {@link calculatePadding} and are re-applied at the start of every
+     * `draw()` through {@link #resetPadding} so dynamic contributions (legend,
+     * title, labels) never accumulate across redraws.
+     */
+    #createBasePadding(): Padding {
+        const base = this.options.padding ?? DEFAULT_PADDING;
+
+        return {
+            base,
+            top: base * 2,
+            left: base * 2,
+            right: base,
+            bottom: base * 2,
+            textPadding: 4,
+        };
+    }
+
+    /**
+     * Reset the per-edge padding back to the base values. Called at the start
+     * of every redraw before {@link calculatePadding} so the legend's required
+     * space is always added exactly once against a clean baseline.
+     */
+    #resetPadding(): void {
+        this.padding = this.#createBasePadding();
+    }
+
+    /**
+     * Compute the grid rectangle sizes from the current axis tick counts and
+     * available lengths. Extracted from the constructor so it can be re-run on
+     * every redraw, keeping the grid geometry consistent with the current
+     * padding and data (e.g. after a line is removed).
+     */
+    #calculateGridRectSize(): { x: number; y: number } {
+        const gridRectSize = {
+            x:
+                this.lengths.xLength /
+                (this.axisManager.xAxis.scaleLabels.length - 1),
+            y:
+                this.lengths.yLength /
+                (this.axisManager.yAxis.scaleLabels.length - 1),
+        };
+
+        // if 'strict' grid mode is enabled, we select the smallest grid size out of x and y
+        // and set this to being the grid size lengths
+        if (this.options.grid?.strict) {
+            const gridRectLength = Math.min(gridRectSize.x, gridRectSize.y);
+
+            gridRectSize.x = gridRectLength;
+            gridRectSize.y = gridRectLength;
+        }
+
+        return gridRectSize;
+    }
+
+    /**
+     * Synchronise the legend with the graph's current data sources and
+     * recompute the space it requires. Called on every redraw so that removing
+     * or adding a line immediately updates the legend entries, the reserved
+     * space and the resulting padding.
+     */
+    #syncLegend(): void {
+        if (!this.options.legend?.draw || !isDef(this.legendManager)) {
+            return;
+        }
+
+        this.legendManager.syncData(this.dataManager.generateLegendInfo());
+    }
+
     calculateLengths() {
         const labelFontSize =
             this.options.labelFontSize ?? defaultConfig.labelFontSize!;
@@ -784,6 +847,12 @@ class BasicGraph {
      * draw on children components.
      */
     draw() {
+        // A destroyed graph must never redraw, even if a stale animation frame
+        // or a detached event listener callback still holds a reference to it.
+        if (this.destroyed) {
+            return;
+        }
+
         // Reset transform (preserving DPI scale) and clear the rectangle
         const scale = window.devicePixelRatio || 1;
         const axisColour = this.options.axisColour ?? config.axisColour;
@@ -792,6 +861,26 @@ class BasicGraph {
         this.ctx.strokeStyle = axisColour;
         this.ctx.fillStyle = colours.BLACK;
         this.ctx.translate(0.5, 0.5);
+
+        // Re-sync the legend with the current data before any geometry is
+        // computed, so its entries and required space reflect the lines that
+        // are actually present on this redraw.
+        this.#syncLegend();
+
+        // Reset padding to the base values and recompute everything from
+        // scratch. This makes padding idempotent across redraws: the legend's
+        // required space is added exactly once rather than accumulating.
+        this.#resetPadding();
+        this.calculatePadding();
+
+        const labelFontSize =
+            this.options.labelFontSize ?? defaultConfig.labelFontSize!;
+        this.lengths.xLength =
+            this.canvas.clientWidth -
+            (this.padding.right + this.padding.left + labelFontSize);
+        this.lengths.yLength =
+            this.canvas.clientHeight - (this.padding.top + this.padding.bottom);
+        this.gridRectSize = this.#calculateGridRectSize();
 
         // Setup calculations (grid optimization, lengths)
         this.#setupDraw();
@@ -816,7 +905,8 @@ class BasicGraph {
         } else if (!this.isAnimating) {
             // Otherwise draw lines immediately (animation disabled or already completed)
             this.#drawLinesWithProgress(1);
-            // Draw tooltip overlay (after lines, only when not animating)
+            // Draw tooltip overlay (after lines, only when not animating). The
+            // tooltip is skipped while a line animation is in progress.
             this.tooltipManager?.draw();
         }
 
@@ -873,6 +963,12 @@ class BasicGraph {
         const startTime = performance.now();
 
         const animate = (currentTime: number) => {
+            // The frame may still fire after the graph was destroyed. Never
+            // touch the canvas or schedule another frame in that case.
+            if (this.destroyed) {
+                return;
+            }
+
             const elapsed = currentTime - startTime;
             const rawProgress = Math.min(elapsed / duration, 1);
             const progress = easing(rawProgress);
@@ -880,19 +976,24 @@ class BasicGraph {
             this.#clearAndResetContext();
             this.#drawBackground();
             this.#drawLinesWithProgress(progress);
-            this.tooltipManager?.draw();
+            // The tooltip overlay is intentionally not rendered while the line
+            // animation is running: each frame fully clears the canvas, so
+            // drawing it here would flicker/stack stale overlays and could read
+            // data points that no longer exist. It is drawn again by the next
+            // non-animating `draw()`.
             this.#drawDebugOverlay();
 
             if (rawProgress < 1) {
-                requestAnimationFrame(animate);
+                this.animationFrameId = requestAnimationFrame(animate);
             } else {
                 // Animation completed, mark it so subsequent draw() calls don't re-animate
+                this.animationFrameId = null;
                 this.isAnimating = false;
                 this.animationCompleted = true;
             }
         };
 
-        requestAnimationFrame(animate);
+        this.animationFrameId = requestAnimationFrame(animate);
     }
 
     /**
@@ -938,13 +1039,44 @@ class BasicGraph {
     }
 
     /**
+     * Whether the graph's own line animation is currently running. The
+     * tooltip manager uses this to avoid triggering redraws and rendering an
+     * overlay while the lines are still animating.
+     */
+    isLineAnimating(): boolean {
+        return this.isAnimating;
+    }
+
+    /**
      * Cleanup resources used by the graph.
      *
-     * Call this method when the graph is no longer needed to remove event listeners
-     * and free up resources.
+     * Call this method when the graph is no longer needed. It:
+     *   1. marks the graph as destroyed so any residual callback becomes a
+     *      no-op and can never trigger another `draw()`;
+     *   2. cancels the pending line-animation frame (if any);
+     *   3. tears down the tooltip manager, removing its canvas event
+     *      listeners, cancelling its animation frames and releasing its
+     *      renderer;
+     *   4. tears down the legend manager.
+     *
+     * It is safe to call multiple times.
      */
     destroy() {
+        if (this.destroyed) {
+            return;
+        }
+
+        this.destroyed = true;
+
+        // Cancel any pending line-animation frame so it can never fire.
+        if (this.animationFrameId !== null) {
+            cancelAnimationFrame(this.animationFrameId);
+            this.animationFrameId = null;
+        }
+        this.isAnimating = false;
+
         this.tooltipManager?.destroy();
+        this.legendManager?.destroy();
     }
 }
 
