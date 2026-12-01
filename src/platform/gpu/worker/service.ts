@@ -23,6 +23,13 @@ export type WorkerRendererServiceScope = {
   close(): void;
 };
 
+type WorkerServiceState =
+  | 'uninitialized'
+  | 'initializing'
+  | 'ready'
+  | 'releasing'
+  | 'destroyed';
+
 type WorkerRendererPipelineOptions = {
   canvas: RenderCanvas;
   backend?: WorkerRenderBackend;
@@ -112,9 +119,12 @@ async function createWorkerRendererPipeline(
 }
 
 export function startWorkerRendererService(workerScope: WorkerRendererServiceScope): void {
+  // Single source of truth for the renderer lifecycle. At any moment either a
+  // usable renderer exists ('ready') or the service is explicitly in one of the
+  // non-renderer states — never a half-initialized/disposed-but-registered one.
+  let state: WorkerServiceState = 'uninitialized';
   let renderer: WorkerRenderer | null = null;
   let canvas: OffscreenCanvas | null = null;
-  let isInitialized = false;
   let frameCount = 0;
   let totalFrameTime = 0;
   let lastStatsTime = performance.now();
@@ -122,8 +132,56 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
   let captureFrame: ImageBitmap | null = null;
   let activePreset: RenderPreset | null = null;
 
+  // Set synchronously when a DESTROY message is dispatched. Gates every further
+  // message and every non-terminal response while queued jobs finish.
+  let destroyRequested = false;
+
+  // Serializes every message so initialization, frame rendering, capture,
+  // release and destroy can never interleave. Each queued job runs only after
+  // the previous one has fully settled.
+  let messageQueue: Promise<void> = Promise.resolve();
+
+  function isReady(): boolean {
+    return state === 'ready' && renderer !== null && !destroyRequested;
+  }
+
+  // Responses posted after a destroy has been requested must never reach the
+  // caller; the DESTROYED response itself is posted directly by handleDestroy.
+  function postResponse(message: unknown, transfer?: Transferable[]): void {
+    if (destroyRequested) {
+      return;
+    }
+    workerScope.postMessage(message, transfer);
+  }
+
   function postWorkerError(payload: WorkerErrorPayload): void {
-    workerScope.postMessage(createWorkerResponse(WorkerResponseType.ERROR, payload));
+    postResponse(createWorkerResponse(WorkerResponseType.ERROR, payload));
+  }
+
+  function enqueue(job: () => Promise<void> | void): Promise<void> {
+    messageQueue = messageQueue
+      .then(() => Promise.resolve().then(job))
+      .catch(() => {
+        // A failing job must never break the serialization chain; individual
+        // handlers are responsible for their own error responses.
+      });
+    return messageQueue;
+  }
+
+  // Closes every queued-but-unconsumed capture bitmap and clears any pending
+  // capture flag. Safe to call on release, destroy and re-initialization.
+  function clearCaptureState(): void {
+    captureRequested = false;
+    if (captureFrame) {
+      captureFrame.close();
+      captureFrame = null;
+    }
+  }
+
+  function resetStatsCounters(): void {
+    frameCount = 0;
+    totalFrameTime = 0;
+    lastStatsTime = performance.now();
   }
 
   async function createRenderer(
@@ -164,6 +222,19 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
   }
 
   async function handleInit(payload: InitPayload): Promise<void> {
+    if (destroyRequested) {
+      return;
+    }
+
+    state = 'initializing';
+
+    // Detach the previous renderer first so a failure can never leave a
+    // disposed renderer registered as usable.
+    const previousRenderer = renderer;
+    renderer = null;
+    // No frame from a previous generation may survive a re-initialization.
+    clearCaptureState();
+
     try {
       const { canvas: offscreenCanvas, config } = payload;
       const canvasToUse = offscreenCanvas || canvas;
@@ -174,28 +245,38 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
         canvas = offscreenCanvas;
       }
 
-      if (renderer) {
-        await renderer.release();
+      if (previousRenderer) {
+        await previousRenderer.release();
       }
-      activePreset = null;
-      clearCaptureState();
 
+      activePreset = null;
       const preset = resolvePreset(config.presetId);
 
       const nextRenderer = await createRenderer(canvasToUse, config, preset);
+
+      // A destroy can be queued while the asynchronous initialization was in
+      // flight. The freshly created renderer must be torn down and no READY
+      // response may be sent.
+      if (destroyRequested) {
+        await nextRenderer.release().catch(() => undefined);
+        renderer = null;
+        return;
+      }
+
       activePreset = preset;
       renderer = nextRenderer;
+      resetStatsCounters();
+      state = 'ready';
 
-      isInitialized = true;
-      captureRequested = false;
-      frameCount = 0;
-      totalFrameTime = 0;
-      lastStatsTime = performance.now();
-
-      workerScope.postMessage(createWorkerResponse(WorkerResponseType.READY, {
+      postResponse(createWorkerResponse(WorkerResponseType.READY, {
         backend: nextRenderer.pipeline.backend
       }));
     } catch (error) {
+      // Initialization failure always returns to a clean uninitialized state
+      // with a retry path: the canvas is retained for a subsequent INIT and no
+      // half-initialized renderer is left registered.
+      renderer = null;
+      state = destroyRequested ? 'destroyed' : 'uninitialized';
       postWorkerError({
         message: getErrorMessage(error),
         stack: error instanceof Error ? error.stack : undefined,
@@ -204,26 +285,26 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
     }
   }
 
-
-
-  function clearCaptureState(): void {
-    captureRequested = false;
-    if (captureFrame) {
-      captureFrame.close();
-      captureFrame = null;
-    }
-  }
-
   async function handleFrame(payload: FramePayload): Promise<void> {
-    if (!isInitialized || !renderer) return;
-
-    const frameStart = performance.now();
     const { imageBitmap } = payload;
     try {
-      renderer.render(imageBitmap);
+      // Frames arriving while no usable renderer exists (uninitialized,
+      // initializing, releasing) are safely ignored but their bitmap must
+      // still be closed to avoid a resource leak.
+      if (!isReady()) {
+        return;
+      }
+
+      const activeRenderer = renderer;
+      if (!activeRenderer) {
+        return;
+      }
+
+      const frameStart = performance.now();
+      activeRenderer.render(imageBitmap);
 
       if (captureRequested) {
-        captureFrame = await renderer.captureFrame();
+        captureFrame = await activeRenderer.captureFrame();
         captureRequested = false;
       }
 
@@ -232,7 +313,7 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
       totalFrameTime += frameTime;
       maybePostStats();
 
-      workerScope.postMessage(createWorkerResponse(WorkerResponseType.FRAME_RENDERED));
+      postResponse(createWorkerResponse(WorkerResponseType.FRAME_RENDERED));
     } catch (error) {
       postWorkerError({
         message: getErrorMessage(error),
@@ -244,7 +325,8 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
   }
 
   function maybePostStats(): void {
-    if (!renderer) {
+    const activeRenderer = renderer;
+    if (!activeRenderer || state !== 'ready') {
       return;
     }
 
@@ -253,11 +335,11 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
       return;
     }
 
-    const stats = renderer.getStats();
+    const stats = activeRenderer.getStats();
     const averageFrameTime = frameCount > 0
       ? totalFrameTime / frameCount
       : stats.frameTime;
-    workerScope.postMessage(createWorkerResponse(WorkerResponseType.STATS, {
+    postResponse(createWorkerResponse(WorkerResponseType.STATS, {
       fps: frameCount,
       frameTime: Number(averageFrameTime.toFixed(2)),
       gpuTime: stats.gpuTime,
@@ -269,10 +351,15 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
   }
 
   function handleResize(payload: ResizePayload): void {
-    if (!isInitialized || !renderer) return;
+    if (!isReady()) return;
+    const activeRenderer = renderer;
+    if (!activeRenderer) {
+      return;
+    }
+
     try {
       const { width, height, scaleFactor } = payload;
-      renderer.resize(width, height, scaleFactor);
+      activeRenderer.resize(width, height, scaleFactor);
 
       if (canvas) {
         canvas.width = width;
@@ -287,10 +374,14 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
   }
 
   function handleSetPreset(payload: PresetPayload): void {
-    if (!isInitialized || !renderer) return;
+    if (!isReady()) return;
+    const activeRenderer = renderer;
+    if (!activeRenderer) {
+      return;
+    }
 
     try {
-      renderer.setPreset(payload.preset);
+      activeRenderer.setPreset(payload.preset);
       if (!activePreset) {
         activePreset = payload.preset;
       }
@@ -303,10 +394,14 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
   }
 
   function handleSetBrightness(payload: { brightness: number }): void {
-    if (!isInitialized || !renderer) return;
+    if (!isReady()) return;
+    const activeRenderer = renderer;
+    if (!activeRenderer) {
+      return;
+    }
 
     try {
-      renderer.pipeline.setBrightness(payload.brightness);
+      activeRenderer.pipeline.setBrightness(payload.brightness);
     } catch (error) {
       postWorkerError({
         message: getErrorMessage(error),
@@ -315,43 +410,47 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
     }
   }
 
+  // Deterministic capture responses whenever there is no usable renderer:
+  // uninitialized, initializing or releasing all report NO_RENDERER instead of
+  // ever returning a frame belonging to a previous renderer generation.
+  function noRendererCaptureError(): void {
+    postWorkerError({
+      message: 'Capture renderer not initialized',
+      code: 'NO_RENDERER'
+    });
+  }
+
   function handleRequestCapture(): void {
-    if (!isInitialized || !renderer) {
-      postWorkerError({
-        message: 'Capture renderer not initialized',
-        code: 'NO_RENDERER'
-      });
+    if (!isReady()) {
+      noRendererCaptureError();
       return;
     }
 
     captureRequested = true;
-    workerScope.postMessage(createWorkerResponse(WorkerResponseType.CAPTURE_REQUESTED));
+    postResponse(createWorkerResponse(WorkerResponseType.CAPTURE_REQUESTED));
   }
 
   async function handleCapture(): Promise<void> {
-    if (!isInitialized || !renderer) {
-      postWorkerError({
-        message: 'Capture renderer not initialized',
-        code: 'NO_RENDERER'
-      });
+    if (!isReady()) {
+      noRendererCaptureError();
       return;
     }
-
-    if (!canvas) {
-      postWorkerError({
-        message: 'Canvas not initialized',
-        code: 'NO_CANVAS'
-      });
+    const activeRenderer = renderer;
+    if (!activeRenderer) {
+      noRendererCaptureError();
       return;
     }
 
     try {
-      const frameToSend = captureFrame ?? await renderer.captureFrame();
-      if (frameToSend === captureFrame) {
+      // A queued bitmap can only belong to the current renderer generation:
+      // release, destroy and re-initialization close it via clearCaptureState.
+      const queuedFrame = captureFrame;
+      const frameToSend = queuedFrame ?? await activeRenderer.captureFrame();
+      if (queuedFrame) {
         captureFrame = null;
       }
 
-      workerScope.postMessage(
+      postResponse(
         createWorkerResponse(WorkerResponseType.CAPTURE_READY, {
           bitmap: frameToSend
         }),
@@ -366,89 +465,123 @@ export function startWorkerRendererService(workerScope: WorkerRendererServiceSco
   }
 
   async function handleRelease(): Promise<void> {
+    if (destroyRequested) {
+      return;
+    }
+    // When serialized behind an in-flight initialization, that initialization
+    // has settled by the time this job starts.
+    state = 'releasing';
     clearCaptureState();
-    frameCount = 0;
-    totalFrameTime = 0;
-    lastStatsTime = performance.now();
-    if (renderer) {
+    resetStatsCounters();
+
+    const rendererToRelease = renderer;
+    renderer = null;
+
+    if (rendererToRelease) {
       try {
-        await renderer.release();
+        await rendererToRelease.release();
       } catch (error) {
         postWorkerError({
           message: getErrorMessage(error),
           code: 'RELEASE_FAILED'
         });
-      } finally {
-        renderer = null;
-        isInitialized = false;
       }
-    } else {
-      isInitialized = false;
     }
 
-    workerScope.postMessage(createWorkerResponse(WorkerResponseType.RELEASED));
+    // A destroy may have been queued behind this release: the terminal job
+    // owns the final response in that case.
+    if (destroyRequested) {
+      return;
+    }
+    state = 'uninitialized';
+    postResponse(createWorkerResponse(WorkerResponseType.RELEASED));
   }
 
   async function handleDestroy(): Promise<void> {
     clearCaptureState();
-    if (renderer) {
+    resetStatsCounters();
+
+    const rendererToRelease = renderer;
+    renderer = null;
+
+    if (rendererToRelease) {
       try {
-        await renderer.release();
+        await rendererToRelease.release();
       } catch (error) {
-        postWorkerError({
+        workerScope.postMessage(createWorkerResponse(WorkerResponseType.ERROR, {
           message: getErrorMessage(error),
           code: 'DESTROY_FAILED'
-        });
+        }));
       }
     }
-    renderer = null;
-    isInitialized = false;
+
+    activePreset = null;
     canvas = null;
-    frameCount = 0;
-    totalFrameTime = 0;
+    state = 'destroyed';
+
+    // The terminal response and close are posted directly: postResponse would
+    // suppress them because destroyRequested is already set.
     workerScope.postMessage(createWorkerResponse(WorkerResponseType.DESTROYED));
     workerScope.close();
   }
 
-  workerScope.onmessage = async (event) => {
+  workerScope.onmessage = (event): Promise<void> | void => {
+    // Once a destroy has been requested the worker is permanently silent:
+    // later messages are neither rendered nor answered. Transferred frame
+    // bitmaps are still closed deterministically.
+    if (destroyRequested) {
+      const lateMessage = event.data;
+      if (
+        isValidWorkerMessage(lateMessage) &&
+        lateMessage.type === WorkerMessageType.FRAME
+      ) {
+        (lateMessage.payload as FramePayload).imageBitmap?.close();
+      }
+      return;
+    }
+
     const message = event.data;
     if (!isValidWorkerMessage(message)) {
-      postWorkerError({
-        message: 'Invalid message format',
-        code: 'INVALID_MESSAGE'
+      return enqueue(() => {
+        postWorkerError({
+          message: 'Invalid message format',
+          code: 'INVALID_MESSAGE'
+        });
       });
-      return;
     }
 
     const { type, payload } = message;
     switch (type) {
       case WorkerMessageType.INIT:
-        await handleInit(payload);
-        break;
+        return enqueue(() => handleInit(payload));
       case WorkerMessageType.FRAME:
-        await handleFrame(payload);
-        break;
+        return enqueue(() => handleFrame(payload));
       case WorkerMessageType.RESIZE:
-        handleResize(payload);
-        break;
+        return enqueue(() => handleResize(payload));
       case WorkerMessageType.SET_PRESET:
-        handleSetPreset(payload);
-        break;
+        return enqueue(() => handleSetPreset(payload));
       case WorkerMessageType.SET_BRIGHTNESS:
-        handleSetBrightness(payload);
-        break;
+        return enqueue(() => handleSetBrightness(payload));
       case WorkerMessageType.REQUEST_CAPTURE:
-        handleRequestCapture();
-        break;
+        // Deterministic response at dispatch time when there is no usable
+        // renderer, including while initialization is still in progress.
+        if (!isReady()) {
+          return enqueue(noRendererCaptureError);
+        }
+        return enqueue(handleRequestCapture);
       case WorkerMessageType.CAPTURE:
-        await handleCapture();
-        break;
+        if (!isReady()) {
+          return enqueue(noRendererCaptureError);
+        }
+        return enqueue(handleCapture);
       case WorkerMessageType.RELEASE:
-        await handleRelease();
-        break;
+        return enqueue(handleRelease);
       case WorkerMessageType.DESTROY:
-        await handleDestroy();
-        break;
+        // Mark the service terminal synchronously so any message arriving
+        // after this one (while the destroy job is queued/in flight) is
+        // dropped immediately; the destroy job itself still runs.
+        destroyRequested = true;
+        return enqueue(handleDestroy);
     }
   };
 }
