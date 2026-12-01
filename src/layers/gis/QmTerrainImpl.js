@@ -9,6 +9,7 @@ import {
 } from './TileLayer.js'
 import { SatTileCache, TERRAIN_FRAG } from './ImageTerrainImpl.js'
 import { parseQuantizedMesh } from './QuantizedMesh.js'
+import { TileSourceManager } from './TileSourceManager.js'
 
 const MAX_TILE_CACHE = 50
 const DOMAIN_CHANGE_THRESHOLD = 0.02
@@ -56,17 +57,13 @@ void main() {
 
 // ─── QmTileManager ────────────────────────────────────────────────────────────
 
-class QmTileManager {
+export class QmTileManager extends TileSourceManager {
   constructor({ regl, source, plotCrs, satTileCrs, satCacheRef, onLoad }) {
-    this.regl = regl
-    this.source = source
+    super({ regl, source, onLoad })
     this.plotCrs = plotCrs
     this.satTileCrs = satTileCrs
     this._satCacheRef = satCacheRef
-    this.onLoad = onLoad
 
-    this.tiles = new Map()
-    this.accessOrder = []
     this._neededKeys = new Set()
 
     this._lastXDomain = null
@@ -184,13 +181,29 @@ class QmTileManager {
   // Update sat UV buffers for tiles whose best sat tile has changed.
   // Called each frame from syncFn so UV buffers stay current.
   updateSatUvs() {
+    if (this._destroyed) return
     const satCache = this._satCacheRef.cache
     if (!satCache) return
 
     for (const tile of this.tiles.values()) {
       if (tile.status !== 'loaded') continue
       const sat = satCache.getBestAvailable(tile.satCrsBbox)
-      if (!sat || sat.key === tile.lastSatKey) continue
+      // Never draw this tile with a stale texture: if the best sat tile is gone (or
+      // never arrived) drop the UV/texture binding so the draw loop skips the tile
+      // until a current sat tile exists. Otherwise a texture freed on eviction could
+      // still be bound here.
+      if (!sat) {
+        if (tile.satUvXBuf || tile.satUvYBuf) {
+          tile.satUvXBuf?.destroy()
+          tile.satUvYBuf?.destroy()
+          tile.satUvXBuf = null
+          tile.satUvYBuf = null
+          tile.satTex    = null
+          tile.lastSatKey = null
+        }
+        continue
+      }
+      if (sat.key === tile.lastSatKey) continue
 
       const n = tile.satXArr.length
       const uvXArr = new Float32Array(n)
@@ -201,8 +214,12 @@ class QmTileManager {
         uvXArr[i] = (tile.satXArr[i] - sat.bounds.minX) / bW
         uvYArr[i] = 1.0 - (tile.satYArr[i] - sat.bounds.minY) / bH
       }
+      // Rebuild against the current best imagery; the old UV buffers are destroyed
+      // before the replacements are allocated so a freed buffer is never drawn.
       tile.satUvXBuf?.destroy()
       tile.satUvYBuf?.destroy()
+      tile.satUvXBuf = null
+      tile.satUvYBuf = null
       tile.satUvXBuf = this.regl.buffer({ data: uvXArr, type: 'float' })
       tile.satUvYBuf = this.regl.buffer({ data: uvYArr, type: 'float' })
       tile.satTex    = sat.texture
@@ -215,16 +232,28 @@ class QmTileManager {
     return [...this.tiles.values()].filter(t => t.status === 'loaded' && t.satUvXBuf)
   }
 
+  // A tile's sat-UV GPU buffers belong to that tile record only (not shared), so eviction
+  // never touches another tile's UV state.
+  _releaseTile(tile) {
+    tile?.xBuf?.destroy()
+    tile?.zBuf?.destroy()
+    tile?.elevBuf?.destroy()
+    tile?.satUvXBuf?.destroy()
+    tile?.satUvYBuf?.destroy()
+  }
+
   async _loadTile(spec) {
-    this.tiles.set(spec.key, { status: 'loading' })
-    this.accessOrder.push(spec.key)
+    const ticket = this._beginLoad(spec.key)
+    if (!ticket) return
 
     try {
       const response = await fetch(spec.url)
       if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${spec.url}`)
       const buffer = await response.arrayBuffer()
 
-      if (!this.tiles.has(spec.key)) return  // evicted while loading
+      // Evicted, superseded, or layer destroyed while the fetch was in flight — drop
+      // the result; do not re-register the tile or allocate GPU buffers.
+      if (!this._canCommit(spec.key, ticket)) return
 
       const { triangleCount, indices, u: uArr, v: vArr, elevation: elevArr } =
         parseQuantizedMesh(buffer)
@@ -260,17 +289,14 @@ class QmTileManager {
       }
       const satCrsBbox = { minX: mnSX, maxX: mxSX, minY: mnSY, maxY: mxSY }
 
-      if (this.tiles.size > MAX_TILE_CACHE) {
-        for (const k of this.accessOrder) {
-          if (k !== spec.key && !this._neededKeys.has(k) && this.tiles.has(k)) {
-            this._evictTile(k)
-            if (this.tiles.size <= MAX_TILE_CACHE) break
-          }
-        }
-      }
+      if (this.tiles.size > MAX_TILE_CACHE) this._trimTo(MAX_TILE_CACHE, spec.key, { onlyUnneeded: true })
+      // Re-check: trimming above must not have removed this very request, and the layer
+      // must not have been destroyed while the mesh was being projected.
+      if (!this._canCommit(spec.key, ticket)) return
 
-      this.tiles.set(spec.key, {
+      this._commitTile(spec.key, {
         status: 'loaded',
+        request: ticket,
         triangleCount,
         xBuf:   this.regl.buffer({ data: xArr,  type: 'float' }),
         zBuf:   this.regl.buffer({ data: zArr,  type: 'float' }),
@@ -281,30 +307,12 @@ class QmTileManager {
         satUvYBuf: null,
         satTex:    null,
       })
-      this.onLoad()
+      this._notifyLoad()
     } catch (err) {
-      this.tiles.delete(spec.key)
-      const i = this.accessOrder.indexOf(spec.key)
-      if (i >= 0) this.accessOrder.splice(i, 1)
-      console.warn(`[QmTerrainImpl] ${err.message}`)
+      this._abandon(spec.key, ticket, err)
+    } finally {
+      this._settleRequest(ticket)
     }
-  }
-
-  _evictTile(key) {
-    const tile = this.tiles.get(key)
-    if (!tile) return
-    tile.xBuf?.destroy()
-    tile.zBuf?.destroy()
-    tile.elevBuf?.destroy()
-    tile.satUvXBuf?.destroy()
-    tile.satUvYBuf?.destroy()
-    this.tiles.delete(key)
-    const i = this.accessOrder.indexOf(key)
-    if (i >= 0) this.accessOrder.splice(i, 1)
-  }
-
-  destroy() {
-    for (const key of [...this.tiles.keys()]) this._evictTile(key)
   }
 }
 
@@ -378,9 +386,10 @@ export class QmTerrainImpl extends LayerType {
 
     const qmManagerRef = { manager: null }
     const satCacheRef  = { cache: null }
+    let destroyed = false
 
     const syncFn = (renderPlot) => {
-      if (!qmManagerRef.manager) return
+      if (destroyed || !qmManagerRef.manager) return
       const xScale = renderPlot.axisRegistry.getScale(xAxis)
       const zScale = renderPlot.axisRegistry.getScale(zAxis)
       if (!xScale || !zScale) return
@@ -396,6 +405,7 @@ export class QmTerrainImpl extends LayerType {
       ensureCrsDefined(effectivePlotCrs),
       ensureCrsDefined(effectiveSatTileCrs),
     ]).then(() => {
+      if (destroyed) return
       try {
         qmManagerRef.manager = new QmTileManager({
           regl, source: dtmSource,
@@ -408,18 +418,30 @@ export class QmTerrainImpl extends LayerType {
           regl, source: satSource,
           satTileCrs: effectiveSatTileCrs,
           onLoad: () => {
+            if (destroyed) return
             qmManagerRef.manager?.updateSatUvs()
             plot.scheduleRender()
           },
         })
+        if (destroyed) { qmManagerRef.manager.destroy(); satCacheRef.cache.destroy(); return }
         plot.scheduleRender()
       } catch (_) {}
     }).catch(err => {
       console.error('[QmTerrainImpl] CRS initialization failed:', err)
     })
 
+    // Teardown hook: Plot calls this when the layer is removed or the plot destroyed.
+    const _onDestroy = () => {
+      destroyed = true
+      const m = qmManagerRef.manager
+      if (m) { m.destroy(); qmManagerRef.manager = null }
+      const c = satCacheRef.cache
+      if (c) { c.destroy(); satCacheRef.cache = null }
+    }
+
     return [{
       type: this,
+      _onDestroy,
       xAxis,
       yAxis,
       zAxis: axisConfig.zAxis,
@@ -494,8 +516,9 @@ export class QmTerrainImpl extends LayerType {
     // Return a function: Plot.js passes runtimeProps (spatial uniforms, pick state, etc.)
     // and we call compiledDraw once per loaded QM tile with tile-specific props overriding count.
     return (runtimeProps) => {
+      if (destroyed) return
       const qmManager = qmManagerRef.manager
-      if (!qmManager) return
+      if (!qmManager || qmManager.destroyed) return
       for (const tile of qmManager.getLoadedTiles()) {
         compiledDraw({
           ...runtimeProps,

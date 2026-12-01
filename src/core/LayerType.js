@@ -561,6 +561,7 @@ export class LayerType {
       blend: gpuConfig.blend ?? null,
       depthMask: gpuConfig.depthMask ?? true,
       selection: gpuConfig.selection,
+      onDestroy: gpuConfig._onDestroy ?? null,
       xAxis: axisConfig.xAxis,
       yAxis: axisConfig.yAxis,
       zAxis: axisConfig.zAxis,

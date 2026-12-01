@@ -4,6 +4,7 @@ import { ColumnData, uploadToTexture } from '../../data/ColumnData.js'
 import { AXES } from '../../axes/AxisRegistry.js'
 import { registerLayerType } from '../../core/LayerTypeRegistry.js'
 import { parseCrsCode, crsToQkX, crsToQkY, ensureCrsDefined } from '../../geo/EpsgUtils.js'
+import { TileSourceManager } from './TileSourceManager.js'
 
 // ─── Tile math (standard Web Mercator / "slippy map" grid) ────────────────────
 
@@ -549,20 +550,16 @@ class TilePositionColumn extends ColumnData {
 const MAX_TILE_CACHE = 50
 const DOMAIN_CHANGE_THRESHOLD = 0.02  // 2% change triggers tile sync
 
-class TileManager {
+export class TileManager extends TileSourceManager {
   constructor({ regl, source, tileCrs, plotCrs, tessellation, xTexFns, yTexFns, imageTexFns, onLoad }) {
-    this.regl = regl
-    this.source = source
+    super({ regl, source, onLoad })
     this.tileCrs = tileCrs
     this.plotCrs = plotCrs
     this.tessellation = tessellation
     this._xTexFns = xTexFns
     this._yTexFns = yTexFns
     this._imageTexFns = imageTexFns
-    this.onLoad = onLoad
 
-    this.tiles = new Map()
-    this.accessOrder = []
     this._neededKeys = new Set()
 
     this._lastXDomain = null
@@ -707,22 +704,25 @@ class TileManager {
     }
   }
 
-  _evictTile(key) {
-    const tile = this.tiles.get(key)
-    if (!tile) return
+  _releaseTile(tile) {
     if (tile.imgTex) tile.imgTex.destroy()
     if (tile.xTex) tile.xTex.destroy()
     if (tile.yTex) tile.yTex.destroy()
-    this.tiles.delete(key)
-    const i = this.accessOrder.indexOf(key)
-    if (i >= 0) this.accessOrder.splice(i, 1)
   }
 
+  // On teardown, empty the live render arrays. _rebuildArrays clears them then bails
+  // because _destroyed is already set.
+  _onDestroy() { this._rebuildArrays() }
+
+  // A tile left the cache: rebuild the render arrays so a freed texture is not drawn.
+  _afterEvict() { this._rebuildArrays() }
+
   _rebuildArrays() {
-    const loaded = [...this.tiles.values()].filter(t => t.status === 'loaded')
     this._xTexFns.length = 0
     this._yTexFns.length = 0
     this._imageTexFns.length = 0
+    if (this._destroyed) return
+    const loaded = [...this.tiles.values()].filter(t => t.status === 'loaded')
     // Always keep at least one entry so isTiledTexClosure detection stays true.
     if (loaded.length === 0) {
       this._xTexFns.push(() => null)
@@ -738,15 +738,15 @@ class TileManager {
   }
 
   async _loadTile(tileSpec) {
-    this.tiles.set(tileSpec.key, { status: 'loading' })
-    this.accessOrder.push(tileSpec.key)
+    const ticket = this._beginLoad(tileSpec.key)
+    if (!ticket) return
 
     try {
       let imgTex
       if (tileSpec.type === 'cog' || tileSpec.type === 'cogTiles') {
         const cogSource = tileSpec.type === 'cogTiles' ? { ...this.source, url: tileSpec.url } : this.source
         const result = await fetchCogData(cogSource, tileSpec.bbox, tileSpec.width, tileSpec.height)
-        if (!this.tiles.has(tileSpec.key)) return
+        if (!this._canCommit(tileSpec.key, ticket)) return
         if (!result) throw new Error(`COG fetch returned no data for tile ${tileSpec.key}`)
         const format = result.bands >= 4 ? 'rgba' : 'rgb'
         imgTex = this.regl.texture({ data: result.data, width: result.width, height: result.height, format, type: 'uint8', flipY: false, min: 'linear', mag: 'linear' })
@@ -754,11 +754,11 @@ class TileManager {
         const img = new Image()
         img.crossOrigin = 'anonymous'
         await new Promise((resolve, reject) => {
-          img.onload = resolve
-          img.onerror = () => reject(new Error(`Failed to load tile: ${tileSpec.url}`))
+          img.onload = () => { img.onload = img.onerror = null; resolve() }
+          img.onerror = () => { img.onload = img.onerror = null; reject(new Error(`Failed to load tile: ${tileSpec.url}`)) }
           img.src = tileSpec.url
         })
-        if (!this.tiles.has(tileSpec.key)) return
+        if (!this._canCommit(tileSpec.key, ticket)) return
         imgTex = this.regl.texture({ data: img, flipY: false, min: 'linear', mag: 'linear' })
       }
 
@@ -775,7 +775,14 @@ class TileManager {
       const xTex = uploadToTexture(this.regl, xArr)
       const yTex = uploadToTexture(this.regl, yArr)
 
-      this.tiles.set(tileSpec.key, { status: 'loaded', imgTex, xTex, yTex })
+      // Evicted, superseded, or destroyed while loading — free the new GPU objects and
+      // refuse to re-register the tile.
+      if (!this._canCommit(tileSpec.key, ticket)) {
+        imgTex?.destroy(); xTex.destroy(); yTex.destroy()
+        return
+      }
+
+      this._commitTile(tileSpec.key, { status: 'loaded', request: ticket, imgTex, xTex, yTex })
 
       const neededKeys = this._neededKeys
       if (this.source.type === 'wms' || this.source.type === 'cog') {
@@ -783,27 +790,16 @@ class TileManager {
           if (key !== tileSpec.key && !neededKeys.has(key)) this._evictTile(key)
         }
       } else if (this.tiles.size > MAX_TILE_CACHE) {
-        for (const key of this.accessOrder) {
-          if (key !== tileSpec.key && !neededKeys.has(key) && this.tiles.has(key)) {
-            this._evictTile(key)
-            if (this.tiles.size <= MAX_TILE_CACHE) break
-          }
-        }
+        this._trimTo(MAX_TILE_CACHE, tileSpec.key, { neededKeys })
       }
+      if (this._destroyed) { imgTex?.destroy(); xTex.destroy(); yTex.destroy(); return }
 
       this._rebuildArrays()
-      this.onLoad()
+      this._notifyLoad()
     } catch (err) {
-      this.tiles.delete(tileSpec.key)
-      const i = this.accessOrder.indexOf(tileSpec.key)
-      if (i >= 0) this.accessOrder.splice(i, 1)
-      console.warn(`[TileLayer] ${err.message}`)
-    }
-  }
-
-  destroy() {
-    for (const key of [...this.tiles.keys()]) {
-      this._evictTile(key)
+      this._abandon(tileSpec.key, ticket, err)
+    } finally {
+      this._settleRequest(ticket)
     }
   }
 }
@@ -901,10 +897,11 @@ class TileLayerType extends LayerType {
     const imageTexFns = [() => null]
 
     const tileManagerRef = { manager: null }
+    let destroyed = false
 
     // syncFn is called by TilePositionColumn.refresh() on every render frame.
     const syncFn = (renderPlot) => {
-      if (!tileManagerRef.manager) return
+      if (destroyed || !tileManagerRef.manager) return
       const xScale = renderPlot.axisRegistry.getScale(xAxis)
       const yScale = renderPlot.axisRegistry.getScale(yAxis)
       if (!xScale || !yScale) return
@@ -923,6 +920,7 @@ class TileLayerType extends LayerType {
       ensureCrsDefined(effectiveTileCrs),
       ensureCrsDefined(effectivePlotCrs),
     ]).then(() => {
+      if (destroyed) return
       try {
         tileManagerRef.manager = new TileManager({
           regl, source,
@@ -930,6 +928,7 @@ class TileLayerType extends LayerType {
           xTexFns, yTexFns, imageTexFns,
           onLoad: () => plot.scheduleRender(),
         })
+        if (destroyed) { tileManagerRef.manager.destroy(); tileManagerRef.manager = null; return }
         plot.scheduleRender()
       } catch (_) {
         // regl was destroyed before CRS resolved — silently ignore
@@ -938,8 +937,17 @@ class TileLayerType extends LayerType {
       console.error('[TileLayer] CRS initialization failed:', err)
     })
 
+    // Teardown hook: Plot calls this when the layer is removed or the plot destroyed.
+    // Frees every loaded tile's textures and stops subsequent frames from fetching.
+    const _onDestroy = () => {
+      destroyed = true
+      const m = tileManagerRef.manager
+      if (m) { m.destroy(); tileManagerRef.manager = null }
+    }
+
     return [{
       type: this,
+      _onDestroy,
       xAxis,
       yAxis,
       xAxisQuantityKind: axisConfig.xAxisQuantityKind,

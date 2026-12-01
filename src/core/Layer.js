@@ -1,5 +1,5 @@
 export class Layer {
-  constructor({ type, attributes, uniforms, domains = {}, lineWidth = 1, primitive = "points", xAxis = "xaxis_bottom", yAxis = "yaxis_left", zAxis = null, xAxisQuantityKind, yAxisQuantityKind, zAxisQuantityKind, colorAxes = {}, colorAxes2d = {}, filterAxes = {}, vertexCount = null, instanceCount = null, attributeDivisors = {}, blend = null, depthMask = true, selection = undefined }) {
+  constructor({ type, attributes, uniforms, domains = {}, lineWidth = 1, primitive = "points", xAxis = "xaxis_bottom", yAxis = "yaxis_left", zAxis = null, xAxisQuantityKind, yAxisQuantityKind, zAxisQuantityKind, colorAxes = {}, colorAxes2d = {}, filterAxes = {}, vertexCount = null, instanceCount = null, attributeDivisors = {}, blend = null, depthMask = true, selection = undefined, onDestroy = null }) {
     // Validate that all attributes are non-null/undefined
     // (Float32Array, regl textures, numbers, and expression objects are all valid)
     for (const [key, value] of Object.entries(attributes)) {
@@ -59,5 +59,18 @@ export class Layer {
     // Optional per-sublayer selection override: a selection name to join, or 'none' to opt out.
     // When undefined, the sublayer inherits the config layer's parameters.selection (see Plot.js).
     this.selection = selection
+    // Optional teardown callback for layer types that own async resources (tile caches,
+    // in-flight fetches). Plot calls it when this gpu-layer is rebuilt or the plot is
+    // destroyed, before the shared buffer props are freed.
+    this._onDestroy = onDestroy
+  }
+
+  // Idempotently release resources this layer owns beyond its shared buffer props.
+  destroy() {
+    const fn = this._onDestroy
+    this._onDestroy = null
+    if (typeof fn === 'function') {
+      try { fn() } catch (e) { console.error('[gladly] Error in layer destroy hook:', e) }
+    }
   }
 }

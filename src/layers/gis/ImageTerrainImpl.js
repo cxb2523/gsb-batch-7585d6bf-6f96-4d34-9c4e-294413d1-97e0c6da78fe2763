@@ -9,6 +9,7 @@ import {
   makeSourceSchema, SAT_PRESETS, DTM_PRESETS,
   fetchCogData, buildCogTilesUrl,
 } from './TileLayer.js'
+import { TileSourceManager } from './TileSourceManager.js'
 
 const DOMAIN_CHANGE_THRESHOLD = 0.02
 const MAX_TILE_CACHE = 50
@@ -129,13 +130,12 @@ class TerrainColumn extends ColumnData {
 
 // ─── DtmTileManager ──────────────────────────────────────────────────────────
 
-class DtmTileManager {
+export class DtmTileManager extends TileSourceManager {
   constructor({ regl, source, dtmTileCrs, plotCrs, satTileCrs, tessellation,
                 xTexFns, zTexFns, dtmTexFns,
                 satTexFns, satUvXTexFns, satUvYTexFns, dtmUvRangeFns,
                 satCacheRef, onLoad }) {
-    this.regl = regl
-    this.source = source
+    super({ regl, source, onLoad })
     this.dtmTileCrs   = dtmTileCrs
     this.plotCrs      = plotCrs
     this.satTileCrs   = satTileCrs
@@ -143,10 +143,7 @@ class DtmTileManager {
     this._fns = { xTexFns, zTexFns, dtmTexFns,
                   satTexFns, satUvXTexFns, satUvYTexFns, dtmUvRangeFns }
     this._satCacheRef = satCacheRef
-    this.onLoad = onLoad
 
-    this.tiles = new Map()
-    this.accessOrder = []
     this._neededKeys = new Set()
     this._neededSpecs = []
     this._lastXDomain = null
@@ -160,6 +157,29 @@ class DtmTileManager {
       : proj4(`EPSG:${fromCode}`, `EPSG:${toCode}`).forward
 
     this._validBounds = this._computeValidBounds()
+  }
+
+  // Release the GPU resources one tile record owns. `slot` is non-null only for
+  // committed ('loaded') tiles; the CPU sat arrays are garbage-collected with the record.
+  _releaseTile(tile) {
+    tile?.slot?.xTex?.destroy()
+    tile?.slot?.zTex?.destroy()
+    tile?.slot?.dtmTex?.destroy()
+    tile?.slot?.satUvXTex?.destroy()
+    tile?.slot?.satUvYTex?.destroy()
+  }
+
+  // A tile left the cache (eviction, rebuild, or destroy): the render-item arrays that
+  // referenced its GPU textures must be rebuilt so a freed texture is never drawn.
+  _afterEvict() {
+    this._rebuildArrays()
+  }
+
+  // On teardown, empty the live render-item arrays the draw command reads. _rebuildArrays
+  // clears them first and bails because _destroyed is already set.
+  destroy() {
+    super.destroy()
+    this._rebuildArrays()
   }
 
   _domainChanged(xDomain, yDomain, viewport) {
@@ -337,6 +357,7 @@ class DtmTileManager {
             satTexFns, satUvXTexFns, satUvYTexFns, dtmUvRangeFns } = this._fns
     for (const arr of [xTexFns, zTexFns, dtmTexFns,
                        satTexFns, satUvXTexFns, satUvYTexFns, dtmUvRangeFns]) arr.length = 0
+    if (this._destroyed) return
 
     const satCacheRef = this._satCacheRef
     const maxFallback = 4
@@ -436,29 +457,15 @@ class DtmTileManager {
     }
   }
 
-  _evictTile(key) {
-    const tile = this.tiles.get(key)
-    if (!tile) return
-    tile.slot?.xTex?.destroy()
-    tile.slot?.zTex?.destroy()
-    tile.slot?.dtmTex?.destroy()
-    tile.slot?.satUvXTex?.destroy()
-    tile.slot?.satUvYTex?.destroy()
-    this.tiles.delete(key)
-    const i = this.accessOrder.indexOf(key)
-    if (i >= 0) this.accessOrder.splice(i, 1)
-    this._rebuildArrays()
-  }
-
   async _loadTile(spec) {
-    this.tiles.set(spec.key, { status: 'loading' })
-    this.accessOrder.push(spec.key)
+    const ticket = this._beginLoad(spec.key)
+    if (!ticket) return
     try {
       let dtmTex
       if (spec.type === 'cog' || spec.type === 'cogTiles') {
         const cogSource = spec.type === 'cogTiles' ? { ...this.source, url: spec.url } : this.source
         const result = await fetchCogData(cogSource, spec.bbox, spec.width, spec.height, 'nearest')
-        if (!this.tiles.has(spec.key)) return
+        if (!this._canCommit(spec.key, ticket)) return
         if (!result) throw new Error(`COG DTM fetch returned no data for ${spec.key}`)
         if (result.isFloat) {
           // Pad single-channel float32 into RGBA float so WebGL 2 can sample it.
@@ -474,13 +481,19 @@ class DtmTileManager {
         const img = new Image()
         img.crossOrigin = 'anonymous'
         await new Promise((resolve, reject) => {
-          img.onload = resolve
-          img.onerror = () => reject(new Error(`Failed to load DTM tile: ${spec.url}`))
+          // Detach on completion so a stale image can never fire a later handler.
+          img.onload = () => { img.onload = img.onerror = null; resolve() }
+          img.onerror = () => { img.onload = img.onerror = null; reject(new Error(`Failed to load DTM tile: ${spec.url}`)) }
           img.src = spec.url
         })
-        if (!this.tiles.has(spec.key)) return
+        if (!this._canCommit(spec.key, ticket)) return
         dtmTex = this.regl.texture({ data: img, flipY: false, min: 'nearest', mag: 'nearest', format: 'rgba', type: 'uint8' })
       }
+
+      // The next awaits (CPU-only mesh build) are synchronous, but a caller may have
+      // evicted the tile between the image-load continuation and this point on a
+      // microtask boundary elsewhere — re-check before building/registering.
+      if (!this._canCommit(spec.key, ticket)) { dtmTex?.destroy(); return }
 
       const { positions, satPositions, vertexCount, satCrsBbox } =
         buildTerrainTileMesh(spec.bbox, this.dtmTileCrs, this.plotCrs, this.satTileCrs, this.tessellation)
@@ -505,53 +518,53 @@ class DtmTileManager {
       const xTex = uploadToTexture(this.regl, xArr)
       const zTex = uploadToTexture(this.regl, zArr)
 
+      // Final gate immediately before registering: its own keys (and the whole layer)
+      // must still be alive, else this would resurrect an evicted tile or upload into
+      // a destroyed regl context. Free everything just allocated if not.
+      if (!this._canCommit(spec.key, ticket)) {
+        dtmTex.destroy(); xTex.destroy(); zTex.destroy()
+        return
+      }
+
       if (this.source.type === 'wms' || this.source.type === 'cog') {
         // WMS/COG tiles are view-specific, so stale ones are useless — evict immediately.
         for (const k of [...this.tiles.keys()]) {
           if (k !== spec.key && !this._neededKeys.has(k)) this._evictTile(k)
         }
       } else if (this.tiles.size > MAX_TILE_CACHE) {
-        for (const k of this.accessOrder) {
-          if (k !== spec.key && this.tiles.has(k)) {
-            this._evictTile(k)
-            if (this.tiles.size <= MAX_TILE_CACHE) break
-          }
-        }
+        this._trimTo(MAX_TILE_CACHE, spec.key)
       }
+      if (this._destroyed) { dtmTex.destroy(); xTex.destroy(); zTex.destroy(); return }
 
       // satXArr/satYArr kept as CPU arrays; UV textures computed in _rebuildArrays.
-      this.tiles.set(spec.key, {
+      this._commitTile(spec.key, {
         status: 'loaded',
+        request: ticket,
         slot: { dtmTex, xTex, zTex, satXArr, satYArr, satCrsBbox },
       })
       this._rebuildArrays()
-      this.onLoad()
+      this._notifyLoad()
     } catch (err) {
-      this.tiles.delete(spec.key)
-      const i = this.accessOrder.indexOf(spec.key)
-      if (i >= 0) this.accessOrder.splice(i, 1)
-      console.warn(`[TerrainTileLayer] ${err.message}`,
-        '| spec.bbox', spec.bbox, '| dtmTileCrs', this.dtmTileCrs,
-        '| plotCrs', this.plotCrs, '| satTileCrs', this.satTileCrs)
+      this._abandon(spec.key, ticket, err)
+    } finally {
+      this._settleRequest(ticket)
     }
-  }
-
-  destroy() {
-    for (const key of [...this.tiles.keys()]) this._evictTile(key)
   }
 }
 
 // ─── SatTileCache ─────────────────────────────────────────────────────────────
 
-export class SatTileCache {
+export class SatTileCache extends TileSourceManager {
   constructor({ regl, source, satTileCrs, onLoad }) {
-    this.regl = regl
-    this.source = source
+    super({ regl, source, onLoad })
     this.satTileCrs = satTileCrs
-    this.onLoad = onLoad
-    this.tiles = new Map()
-    this.accessOrder = []
   }
+
+  _releaseTile(tile) { tile?.texture?.destroy() }
+
+  // On eviction / destroy every render item's UV buffers were built against this
+  // texture; notify subscribers so the terrain managers rebuild them.
+  _afterEvict() { this._notifyLoad() }
 
   // Returns { texture, bounds, key } for the best available sat tile covering satCrsBbox,
   // or null if no tile is loaded yet. The key allows callers to detect sat tile changes.
@@ -627,46 +640,35 @@ export class SatTileCache {
   }
 
   async _loadTile({ key, url, bounds }) {
-    this.tiles.set(key, { status: 'loading' })
-    this.accessOrder.push(key)
+    const ticket = this._beginLoad(key)
+    if (!ticket) return
     try {
       const img = new Image()
       img.crossOrigin = 'anonymous'
       await new Promise((resolve, reject) => {
-        img.onload = resolve
-        img.onerror = () => reject(new Error(`Failed to load sat tile: ${url}`))
+        img.onload = () => { img.onload = img.onerror = null; resolve() }
+        img.onerror = () => { img.onload = img.onerror = null; reject(new Error(`Failed to load sat tile: ${url}`)) }
         img.src = url
       })
-      if (!this.tiles.has(key)) return
+      if (!this._canCommit(key, ticket)) return
       const texture = this.regl.texture({ data: img, flipY: false, min: 'linear', mag: 'linear' })
-      this.tiles.set(key, { status: 'loaded', texture, bounds })
-      console.log('[Terrain] sat tile loaded', key, 'bounds', bounds, img.width, 'x', img.height)
-      if (this.tiles.size > MAX_TILE_CACHE) {
-        for (const k of this.accessOrder) {
-          if (k !== key && this.tiles.has(k)) {
-            this.tiles.get(k).texture?.destroy()
-            this.tiles.delete(k)
-            this.accessOrder.splice(this.accessOrder.indexOf(k), 1)
-            if (this.tiles.size <= MAX_TILE_CACHE) break
-          }
-        }
-      }
-      this.onLoad()
+      // Re-check before registering: a destroyed/evicted cache must not accept a texture.
+      if (!this._canCommit(key, ticket)) { texture.destroy(); return }
+
+      this._commitTile(key, { status: 'loaded', request: ticket, texture, bounds })
+      console.debug('[Terrain] sat tile loaded', key, 'bounds', bounds, img.width, 'x', img.height)
+      if (this.tiles.size > MAX_TILE_CACHE) this._trimTo(MAX_TILE_CACHE, key)
+      if (this._destroyed) { texture.destroy(); return }
+      this._notifyLoad()
     } catch (err) {
-      this.tiles.delete(key)
-      const i = this.accessOrder.indexOf(key)
-      if (i >= 0) this.accessOrder.splice(i, 1)
-      console.warn(`[TerrainTileLayer] ${err.message}`)
+      this._abandon(key, ticket, err)
+    } finally {
+      this._settleRequest(ticket)
     }
   }
 
   _wmsKey(bbox) {
     return `wms:${bbox.minX.toFixed(2)},${bbox.minY.toFixed(2)},${bbox.maxX.toFixed(2)},${bbox.maxY.toFixed(2)}`
-  }
-
-  destroy() {
-    for (const tile of this.tiles.values()) tile.texture?.destroy()
-    this.tiles.clear()
   }
 }
 
@@ -830,12 +832,13 @@ export class ImageTerrainImpl extends LayerType {
 
     const dtmManagerRef = { manager: null }
     const satCacheRef   = { cache: null }
+    let destroyed = false
 
     const encodingMap  = { grayscale: 0, mapbox: 1, terrarium: 2, float32: 3 }
     const dtmEncodingF = encodingMap[dtmEncoding] ?? 0
 
     const syncFn = (renderPlot) => {
-      if (!dtmManagerRef.manager) return
+      if (destroyed || !dtmManagerRef.manager) return
       const xScale = renderPlot.axisRegistry.getScale(xAxis)
       const zScale = renderPlot.axisRegistry.getScale(zAxis)
       if (!xScale || !zScale) return
@@ -854,6 +857,7 @@ export class ImageTerrainImpl extends LayerType {
       ensureCrsDefined(effectiveSatTileCrs),
       ensureCrsDefined(effectivePlotCrs),
     ]).then(() => {
+      if (destroyed) return
       try {
         dtmManagerRef.manager = new DtmTileManager({
           regl, source: dtmSource,
@@ -870,18 +874,34 @@ export class ImageTerrainImpl extends LayerType {
           regl, source: satSource,
           satTileCrs: effectiveSatTileCrs,
           onLoad: () => {
-            dtmManagerRef.manager?._rebuildArrays()
+            // A late load after teardown must not rebuild arrays on a dead manager.
+            if (destroyed || !dtmManagerRef.manager) return
+            dtmManagerRef.manager._rebuildArrays()
             plot.scheduleRender()
           },
         })
+        if (destroyed) { dtmManagerRef.manager.destroy(); satCacheRef.cache.destroy(); return }
         plot.scheduleRender()
       } catch (_) {}
     }).catch(err => {
       console.error('[TerrainTileLayer] CRS initialization failed:', err)
     })
 
+    // Teardown hook: Plot calls this when the layer is removed or the plot destroyed.
+    // It refuses new loads, discards in-flight results, and frees every texture and
+    // UV buffer the managers own. The `destroyed` flag also stops the async CRS
+    // continuation from building managers after the layer is already gone.
+    const _onDestroy = () => {
+      destroyed = true
+      const m = dtmManagerRef.manager
+      if (m) { m.destroy(); dtmManagerRef.manager = null }
+      const c = satCacheRef.cache
+      if (c) { c.destroy(); satCacheRef.cache = null }
+    }
+
     return [{
       type: this,
+      _onDestroy,
       xAxis,
       yAxis,
       zAxis: axisConfig.zAxis,

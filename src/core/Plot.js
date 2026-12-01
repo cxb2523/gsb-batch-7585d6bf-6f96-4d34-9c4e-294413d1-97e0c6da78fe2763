@@ -27,6 +27,20 @@ import { TICK_BAND_PX } from "../axes/Axis.js"
 // title bands) does not apply to axes drawn in model space.
 const MARGIN_3D = 60
 
+// Release a gpu-layer's own resources. A normal layer is a Layer instance with a
+// destroy() method; a layer type that overrides createLayer (terrain/tile/Gltf) returns
+// a raw gpu-config instead, whose teardown is the _onDestroy function it attached. Both
+// shapes are handled here; idempotent because either hook nulls its own reference.
+function destroyLayerResources(layer) {
+  if (!layer) return
+  if (typeof layer.destroy === 'function') { layer.destroy(); return }
+  const fn = layer._onDestroy
+  if (typeof fn === 'function') {
+    layer._onDestroy = null
+    try { fn() } catch (e) { console.error('[gladly] Error in layer destroy hook:', e) }
+  }
+}
+
 // NDC-z offset per draw-order index for flat (non-3D) sublayers; also the width of each
 // sublayer's slice. Well above 24-bit depth quantization (~1.2e-7) yet tiny enough that a
 // flat layer can only win against real 3D geometry within this NDC of its plane.
@@ -739,6 +753,12 @@ export class Plot extends GlBase {
 
     // Destroy GPU buffers owned by the previous layer set before rebuilding.
     for (const layer of this._layers) {
+      // Layer-owned async resources (tile caches, in-flight fetches) must stop and
+      // free before the next layer set is built, or a late fetch could commit into
+      // the new set or upload into the shared regl context. A layer may be a Layer
+      // instance (destroy()) or a raw gpu-config returned by a layer type that overrides
+      // createLayer (terrain/tile), which carries its teardown as _onDestroy.
+      destroyLayerResources(layer)
       for (const buf of Object.values(layer._bufferProps ?? {})) {
         if (buf && typeof buf.destroy === 'function') buf.destroy()
       }
@@ -1327,6 +1347,16 @@ export class Plot extends GlBase {
   destroy() {
     getMasterCanvas().unregister(this)
     globalResourceRegistry.releaseOwner(this)
+
+    // Release layer-owned async resources (tile caches, in-flight fetches) and their
+    // shared buffer props. This clears _layers too, so nothing renders after destroy.
+    for (const layer of this._layers) {
+      destroyLayerResources(layer)
+      for (const buf of Object.values(layer._bufferProps ?? {})) {
+        if (buf && typeof buf.destroy === 'function') buf.destroy()
+      }
+    }
+    this._layers = []
 
     for (const float of this._floats.values()) {
       float.destroy()
