@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Example: camera fly-through</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #03040a; overflow: hidden; }
+  canvas { display: block; }
+  #title {
+    position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; color: #fff;
+    pointer-events: none; font: 700 8vh/1 "Segoe UI", "Helvetica Neue", Arial, sans-serif; letter-spacing: .2em;
+    text-indent: .2em; text-transform: uppercase; text-shadow: 0 .3vh 1.6vh rgba(0, 0, 0, .7), 0 0 3vh rgba(60, 200, 255, .5);
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "../../templates/starter/vendor/three/build/three.module.min.js",
+    "three/addons/": "../../templates/starter/vendor/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="title" style="opacity:0">Into the grid</div>
+
+<script type="module">
+// Rendered from the repository root so it can share the starter's lib/ (see the command below). To use it elsewhere,
+// copy templates/starter/, replace its index.html with this file and change every ../../templates/starter/ to ./
+//   node scripts/render.mjs examples/fly-through/index.html --root . --out fly.mp4
+import { THREE, createStage, installTimeline, ease, seg, keys, rng } from '../../templates/starter/lib/stage.js';
+
+const DURATION = 5;
+const stage = createStage({ background: 0x03040a, fov: 55, envIntensity: 0.25, bloom: { strength: 0.45, radius: 0.25, threshold: 1.0 } });
+const { scene, camera } = stage;
+// --alpha (--query alpha): no fog or black floor (the grid stays), so only the subject is opaque (as in the starter)
+if (!stage.alpha) scene.fog = new THREE.FogExp2(0x03040a, 0.04);
+
+// ---- a corridor of arches: dark pillars with glowing edge strips, built with InstancedMesh ---------
+const ARCHES = 28, GAP = 3, W = 3.2, H = 3.6;
+const pillarGeo = new THREE.BoxGeometry(0.35, H, 0.35), beamGeo = new THREE.BoxGeometry(W * 2 + 0.35, 0.35, 0.35);
+const stripGeo = new THREE.BoxGeometry(0.04, H, 0.04), stripBeamGeo = new THREE.BoxGeometry(W * 2, 0.04, 0.04);
+const dark = new THREE.MeshStandardMaterial({ color: 0x0c0f18, metalness: 0.7, roughness: 0.35 });
+const cyan = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x30d8ff).multiplyScalar(2.2) });
+const pink = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff3aa0).multiplyScalar(4) });
+const pillars = new THREE.InstancedMesh(pillarGeo, dark, ARCHES * 2);
+const beams = new THREE.InstancedMesh(beamGeo, dark, ARCHES);
+const stripsC = new THREE.InstancedMesh(stripGeo, cyan, ARCHES * 2);
+const beamsC = new THREE.InstancedMesh(stripBeamGeo, cyan, ARCHES);
+const accents = new THREE.InstancedMesh(stripBeamGeo, pink, ARCHES);
+const m = new THREE.Matrix4();
+let nAccent = 0;
+const rand = rng(5);
+for (let i = 0; i < ARCHES; i++) {
+  const z = -i * GAP;
+  for (const s of [-1, 1]) {
+    pillars.setMatrixAt(i * 2 + (s > 0), m.makeTranslation(s * W, H / 2, z));
+    stripsC.setMatrixAt(i * 2 + (s > 0), m.makeTranslation(s * (W - 0.2), H / 2, z + 0.2));
+  }
+  beams.setMatrixAt(i, m.makeTranslation(0, H, z));
+  beamsC.setMatrixAt(i, m.makeTranslation(0, H - 0.2, z + 0.2));
+  if (rand() < 0.35) accents.setMatrixAt(nAccent++, m.makeTranslation(0, 0.05, z + 1.5)); // pink lines on the floor
+}
+accents.count = nAccent;
+scene.add(pillars, beams, stripsC, beamsC, accents);
+
+// black floor (Lambert ignores the environment, and there are no lights) with a dim cyan grid on it
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, ARCHES * GAP + 40), new THREE.MeshLambertMaterial({ color: 0x000000 }));
+floor.rotation.x = -Math.PI / 2;
+floor.position.z = -ARCHES * GAP / 2;
+const grid = new THREE.GridHelper(ARCHES * GAP + 40, (ARCHES * GAP + 40) / 1.5, 0x1a6f88, 0x1a6f88);
+grid.position.set(0, 0.01, -ARCHES * GAP / 2);
+scene.add(grid);
+if (!stage.alpha) scene.add(floor);
+
+// ---- dust drifting in the corridor ---------------------------------------------------------------------
+const N = 1200, pos = new Float32Array(N * 3);
+for (let i = 0; i < N; i++) pos.set([(rand() - 0.5) * W * 1.8, rand() * H, -rand() * ARCHES * GAP], i * 3);
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+const dot = document.createElement('canvas');
+dot.width = dot.height = 64;
+const g = dot.getContext('2d'), grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+grad.addColorStop(0, 'rgba(255,255,255,1)'); grad.addColorStop(0.35, 'rgba(255,255,255,.4)'); grad.addColorStop(1, 'rgba(255,255,255,0)');
+g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ size: 0.05, map: new THREE.CanvasTexture(dot), color: 0xa8e8ff,
+  transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending }));
+scene.add(dust);
+
+const titleEl = document.getElementById('title');
+
+function update(t) {
+  // fly forward, accelerating then easing out, with a slight sway and banking roll
+  const z = keys([[0, 4], [DURATION, -52]], t, ease.inOutCubic);
+  const sway = Math.sin(t * 1.4) * 0.6;
+  camera.position.set(sway, 1.5 + Math.sin(t * 0.9) * 0.25, z);
+  camera.lookAt(sway * 0.4, 1.6, z - 10);
+  camera.rotateZ(-Math.cos(t * 1.4) * 0.06);
+  dust.position.y = -t * 0.08;
+
+  const a = seg(t, 3.0, 0.9, ease.outCubic);
+  titleEl.style.opacity = String(a * (1 - seg(t, 4.5, 0.5)));
+  titleEl.style.letterSpacing = titleEl.style.textIndent = `${0.5 - 0.3 * a}em`;
+
+  stage.renderer.toneMappingExposure = seg(t, 0, 0.6, ease.outCubic) * (1 - seg(t, 4.5, 0.5));
+}
+
+installTimeline({ duration: DURATION, update, render: stage.render });
+</script>
+</body>
+</html>

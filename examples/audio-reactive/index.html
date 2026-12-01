@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Example: audio-reactive stage</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #05060b; overflow: hidden; }
+  canvas { display: block; }
+  #title {
+    position: absolute; left: 7vw; bottom: 12vh; color: #fff; pointer-events: none;
+    font: 700 6.2vh/1 "Segoe UI", "Helvetica Neue", Arial, sans-serif; letter-spacing: .08em; text-transform: uppercase;
+    text-shadow: 0 .3vh 1.6vh rgba(0, 0, 0, .75), 0 0 2.6vh rgba(64, 224, 255, .5);
+  }
+  #title small { display: block; margin-top: 1.6vh; font-weight: 400; font-size: 2.1vh; letter-spacing: .3em; opacity: .72; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "../../templates/starter/vendor/three/build/three.module.min.js",
+    "three/addons/": "../../templates/starter/vendor/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="title" style="opacity:0">Pulse<small>AUDIO-REACTIVE STAGE</small></div>
+
+<script type="module">
+// Rendered from the repository root so it can share the starter's lib/ (see the command below). To use it elsewhere,
+// copy templates/starter/, replace its index.html with this file and change every ../../templates/starter/ to ./
+//   node scripts/render.mjs examples/audio-reactive/index.html --root . --audio track.mp3 --out pulse.mp4
+// Also animates cleanly without --audio (audio(t) returns zeros).
+import { THREE, createStage, installTimeline, ease, seg, keys, rng, clamp01, audio } from '../../templates/starter/lib/stage.js';
+
+const DURATION = 5;
+const stage = createStage({ background: 0x05060b, envIntensity: 0.4, bloom: { strength: 0.75, radius: 0.45, threshold: 0.95 } });
+const { scene, camera } = stage;
+// --alpha (--query alpha): no fog or floor, so only the subject is opaque (as in the starter)
+if (!stage.alpha) scene.fog = new THREE.FogExp2(0x05060b, 0.045);
+
+// ---- glossy polyhedral core + HDR wireframe cage --------------------------------------------
+const core = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(0.85, 1),
+  new THREE.MeshPhysicalMaterial({ color: 0x7c8cf8, metalness: 1, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.25 })
+);
+core.position.y = 0.35;
+core.castShadow = true;
+scene.add(core);
+
+const cage = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(0.96, 1),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color(0x38e0ff).multiplyScalar(3.2), wireframe: true, transparent: true, opacity: 0.75 })
+);
+cage.position.copy(core.position);
+scene.add(cage);
+
+// ---- frequency-band rings (low / mid / high) ------------------------------------------------
+const glow = (hex, k) => new THREE.Color(hex).multiplyScalar(k);
+const bandColors = [glow(0xff2d95, 6.5), glow(0x7c5cff, 5.5), glow(0x2de2ff, 3.5)];
+const rings = bandColors.map((color, i) => {
+  const m = new THREE.Mesh(
+    new THREE.TorusGeometry(1.55 + i * 0.45, 0.016, 16, 192),
+    new THREE.MeshBasicMaterial({ color })
+  );
+  m.rotation.x = Math.PI / 2;
+  m.position.y = 0.35;
+  scene.add(m);
+  return m;
+});
+
+// ---- radial spectrum bars (48 instances) ----------------------------------------------------
+const BARS = 48;
+const barGeo = new THREE.BoxGeometry(0.11, 1, 0.18);
+barGeo.translate(0, 0.5, 0);
+const barMat = new THREE.MeshStandardMaterial({
+  color: 0x1e2b48, metalness: 0.75, roughness: 0.28, emissive: 0x2de2ff, emissiveIntensity: 0.8,
+});
+const bars = new THREE.InstancedMesh(barGeo, barMat, BARS);
+bars.castShadow = true;
+bars.receiveShadow = true;
+scene.add(bars);
+const dummy = new THREE.Object3D();
+
+// ---- reflective floor -----------------------------------------------------------------------
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(40, 96),
+  new THREE.MeshStandardMaterial({ color: 0x060811, metalness: 0.55, roughness: 0.45 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = -1.6;
+floor.receiveShadow = true;
+if (!stage.alpha) scene.add(floor);
+
+// ---- lights ---------------------------------------------------------------------------------
+const key = new THREE.DirectionalLight(0xffffff, 1.8);
+key.position.set(4, 7, 5);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 0.5, far: 25 });
+key.shadow.bias = -0.0004;
+scene.add(key);
+
+const rimLow = new THREE.PointLight(0xff2d95, 65, 0, 2);
+const rimHigh = new THREE.PointLight(0x2de2ff, 65, 0, 2);
+scene.add(rimLow, rimHigh);
+
+// ---- seeded dust ----------------------------------------------------------------------------
+const rand = rng(19);
+const N = 700, pos = new Float32Array(N * 3);
+for (let i = 0; i < N; i++) {
+  const r = 3.2 + rand() * 8.5, a = rand() * Math.PI * 2, y = (rand() - 0.3) * 7.5;
+  pos.set([Math.cos(a) * r, y, Math.sin(a) * r], i * 3);
+}
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+const dot = document.createElement('canvas');
+dot.width = dot.height = 64;
+const g = dot.getContext('2d'), grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+grad.addColorStop(0, 'rgba(255,255,255,1)'); grad.addColorStop(0.35, 'rgba(255,255,255,.45)'); grad.addColorStop(1, 'rgba(255,255,255,0)');
+g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+  size: 0.06, map: new THREE.CanvasTexture(dot), color: 0xbfe9ff, transparent: true, opacity: 0.75,
+  depthWrite: false, blending: THREE.AdditiveBlending,
+}));
+scene.add(dust);
+
+const camPath = [[0, [0, 2.1, 10.5]], [2.5, [5.0, 2.3, 6.8]], [DURATION, [-2.8, 1.8, 7.2]]];
+const lookPath = [[0, [0, 0.1, 0]], [2.5, [0, 0.15, 0]], [DURATION, [-1.1, 0.2, 0]]];
+const titleEl = document.getElementById('title');
+
+function update(t) {
+  const { rms, low, mid, high } = audio(t);
+  const pop = Math.max(0.0001, seg(t, 0.15, 1.2, ease.outBack));
+
+  core.scale.setScalar(pop * (1 + low * 0.28));
+  core.rotation.set(t * 0.45, t * 0.75, 0);
+  cage.scale.setScalar(pop * (1 + rms * 0.36));
+  cage.rotation.set(-t * 0.3, t * 0.5, t * 0.2);
+
+  const bands = [low, mid, high];
+  rings.forEach((ring, i) => {
+    const enter = seg(t, 0.45 + i * 0.2, 1.0, ease.outExpo);
+    const pulse = 1 + bands[i] * 0.24 + Math.sin(t * 2.2 + i) * 0.025;
+    ring.scale.setScalar(Math.max(0.0001, enter * pulse));
+    ring.position.y = 0.35 + Math.sin(t * 1.6 + i * 1.1) * 0.16 + bands[i] * 0.25;
+    ring.rotation.z = t * (0.28 + i * 0.14) * (i % 2 ? -1 : 1);
+  });
+
+  const barEnter = seg(t, 0.3, 1.1, ease.outCubic);
+  for (let i = 0; i < BARS; i++) {
+    const angle = (i / BARS) * Math.PI * 2;
+    const bandMix = i % 3 === 0 ? low : i % 3 === 1 ? mid : high;
+    const idleWave = 0.32 + 0.22 * Math.sin(angle * 3 - t * 3.4) + 0.12 * Math.cos(angle * 5 + t * 2.1);
+    const h = Math.max(0.05, barEnter * (idleWave + bandMix * 1.65));
+    dummy.position.set(Math.cos(angle) * 2.85, -1.6, Math.sin(angle) * 2.85);
+    dummy.rotation.set(0, -angle, 0);
+    dummy.scale.set(1, h, 1);
+    dummy.updateMatrix();
+    bars.setMatrixAt(i, dummy.matrix);
+  }
+  bars.instanceMatrix.needsUpdate = true;
+
+  rimLow.position.set(Math.cos(t * 0.9) * 5, 2.4, Math.sin(t * 0.9) * 5);
+  rimHigh.position.set(Math.cos(t * 0.9 + Math.PI) * 5, 2.0, Math.sin(t * 0.9 + Math.PI) * 5);
+  rimLow.intensity = 65 + low * 110;
+  rimHigh.intensity = 65 + high * 110;
+
+  dust.rotation.y = t * 0.06;
+
+  const [cx, cy, cz] = keys(camPath, t, ease.inOutSine);
+  camera.position.set(cx, cy, cz);
+  camera.lookAt(...keys(lookPath, t, ease.inOutSine));
+
+  const a = seg(t, 2.4, 0.9, ease.outCubic), b = 1 - seg(t, 4.4, 0.6, ease.inOutSine);
+  titleEl.style.opacity = String(clamp01(a * b));
+  titleEl.style.transform = `translateY(${(1 - a) * 2.5}vh)`;
+
+  stage.renderer.toneMappingExposure = 0.25 + 0.75 * seg(t, 0, 0.6, ease.outCubic);
+}
+
+installTimeline({ duration: DURATION, update, render: stage.render });
+</script>
+</body>
+</html>

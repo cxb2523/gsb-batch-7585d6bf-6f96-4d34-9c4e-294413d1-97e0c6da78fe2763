@@ -1,0 +1,24 @@
+{
+  "name": "cinematic-3d-video",
+  "description": "Make 3D-animation-style videos from a prompt: Three.js scenes rendered frame by frame in headless Chrome and encoded with ffmpeg.",
+  "owner": {
+    "name": "cumalibilgic",
+    "url": "https://github.com/cumalibilgic"
+  },
+  "plugins": [
+    {
+      "name": "cinematic-3d-video",
+      "source": "./",
+      "description": "Logo and title reveals, product turntables, abstract motion graphics and camera fly-throughs as MP4, written as a Three.js scene and rendered deterministically with headless Chrome and ffmpeg. Needs Node 22+, ffmpeg and Chrome or Edge.",
+      "author": {
+        "name": "cumalibilgic",
+        "url": "https://github.com/cumalibilgic"
+      },
+      "homepage": "https://github.com/cumalibilgic/cinematic-3d-video",
+      "repository": "https://github.com/cumalibilgic/cinematic-3d-video",
+      "license": "MIT",
+      "keywords": ["3d", "video", "animation", "threejs", "ffmpeg", "motion-graphics", "headless-chrome"],
+      "category": "media"
+    }
+  ]
+}
