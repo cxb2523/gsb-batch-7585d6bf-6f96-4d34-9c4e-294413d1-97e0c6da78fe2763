@@ -1,0 +1,63 @@
+# How the desktop app is packaged: `npm run desktop:pack` builds the page, then wraps it
+# and the files of `desktop` for the system it runs on. The installers land in `release`.
+
+appId: app.pulsrviz.pulsr
+productName: pulsr
+copyright: Copyright © 2026 1337raspberry
+icon: desktop/icon.png
+artifactName: pulsr-${version}-${os}-${arch}.${ext}
+
+directories:
+  output: release
+
+# The page is already bundled into `dist`, so none of its libraries are packed again.
+files:
+  - dist/**
+  - desktop/main.js
+  - desktop/osc.js
+  - desktop/preload.cjs
+  - desktop/takes.js
+  - package.json
+  - "!node_modules/**"
+
+mac:
+  category: public.app-category.music
+  target:
+    - target: dmg
+      arch: universal
+  # Signed ad hoc: the signature names nobody, so macOS asks before the first run.
+  identity: "-"
+  hardenedRuntime: false
+  extendInfo:
+    # Without these macOS hands the app silence instead of asking.
+    NSAudioCaptureUsageDescription: pulsr draws the sound this computer plays. Nothing is recorded or sent anywhere.
+    NSMicrophoneUsageDescription: pulsr draws the sound of the input you choose. Nothing is recorded or sent anywhere.
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+
+# A .deb for Debian, Ubuntu and their relatives and an .rpm for Fedora, openSUSE and theirs,
+# each for Intel and for ARM machines. They install like any other package, and the .deb
+# sets up what Ubuntu needs before it lets the app's sandbox run. Building the .rpm needs
+# `rpmbuild` on the machine doing it.
+linux:
+  category: AudioVideo
+  # One picture per size, in the sizes a Linux desktop's icon theme looks for.
+  icon: desktop/icons
+  # The command is `pulsrgui`, since plain `pulsr` is the terminal program.
+  executableName: pulsrgui
+  # Names the menu entry after the app, so the desktop ties the open window to it.
+  syncDesktopName: true
+  target:
+    - target: deb
+      arch: [x64, arm64]
+    - target: rpm
+      arch: [x64, arm64]
+
+deb:
+  packageName: pulsrgui
+
+rpm:
+  packageName: pulsrgui
