@@ -14,8 +14,14 @@ export type MainLoopEffectOptions = {
 
 type StageNumber = number
 
-const callbacks = new Map<StageNumber, Set<MainLoopEffectCallback>>()
-const callbackLastExecutions = new Map<MainLoopEffectCallback, number>()
+type RegisteredCallback = {
+  callback: MainLoopEffectCallback
+  throttle: number
+  // Time of the last actual execution, shared by the main loop, pause/resume and throttling
+  lastExecution: number
+}
+
+const callbacks = new Map<StageNumber, Set<RegisteredCallback>>()
 const state: MainLoopState = {
   time: 0,
   delta: 0,
@@ -26,89 +32,73 @@ let running = false
 let previousTime = 0
 let animationFrameId: number | null = null
 
+const invokeCallback = (registered: RegisteredCallback) => {
+  try {
+    registered.callback(state)
+  } catch (error) {
+    console.error('Error in animation frame callback:', error)
+  }
+}
+
 const mainLoop = (time: number) => {
   if (!running) return
 
+  // This frame's animation frame id has been consumed
+  animationFrameId = null
+
+  const frameDelta = time - previousTime
+  previousTime = time
   state.time = time
-  state.timeRunning += state.time - previousTime
+  state.delta = frameDelta / 1000
+  state.timeRunning += frameDelta
 
   let callbackCount = 0
-  for (const callbacksSet of callbacks.values()) {
-    callbackCount += callbacksSet.size
+  for (const stageCallbacks of callbacks.values()) {
+    callbackCount += stageCallbacks.size
   }
   state.callbackCount = callbackCount
 
   // TODO: Use for loops instead, sort in addMainLoopEffect instead
-  Array.from(callbacks.keys())
-    .sort((a, b) => a - b)
-    .forEach(stage => {
-      callbacks.get(stage)?.forEach(callback => {
-        try {
-          callback(state)
-        } catch (error) {
-          console.error('Error in animation frame callback:', error)
-        }
-      })
-    })
+  const sortedStages = Array.from(callbacks.keys()).sort((a, b) => a - b)
+  sortedStages.forEach(stage => {
+    const stageCallbacks = callbacks.get(stage)
+    if (!stageCallbacks) return
 
-  previousTime = state.time
+    // Snapshot the set so callbacks can subscribe or unsubscribe while the loop is running
+    Array.from(stageCallbacks).forEach(registered => {
+      if (!stageCallbacks.has(registered)) return
+
+      if (registered.throttle === 0) {
+        registered.lastExecution = time
+        state.delta = frameDelta / 1000
+        invokeCallback(registered)
+      } else if (time - registered.lastExecution >= registered.throttle) {
+        // Reflect the real time elapsed since the last actual execution instead of the nominal
+        // throttle interval, and do not replay intervals missed while paused.
+        state.delta = (time - registered.lastExecution) / 1000
+        registered.lastExecution = time
+        invokeCallback(registered)
+      }
+    })
+  })
+
+  if (!running || callbacks.size === 0) {
+    stopMainLoop()
+    return
+  }
+
   animationFrameId = requestAnimationFrame(mainLoop)
 }
 
-export const addMainLoopEffect = (
-  callback: MainLoopEffectCallback,
-  options?: MainLoopEffectOptions,
-) => {
-  const throttledCallback = (state: MainLoopState) => {
-    const lastExecution = callbackLastExecutions.get(callback) || 0
-    const throttleInterval = options?.throttle || 0
-
-    if (throttleInterval === 0) {
-      // No throttling, execute every frame
-      callbackLastExecutions.set(callback, state.time)
-
-      state.delta = (state.time - previousTime) / 1000
-      callback(state)
-    } else {
-      // Calculate the number of intervals passed
-      const intervalsPassed = Math.floor((state.time - lastExecution) / throttleInterval)
-
-      if (intervalsPassed >= 1) {
-        // Update last execution time to the most recent interval
-        const newLastExecution = lastExecution + intervalsPassed * throttleInterval
-        callbackLastExecutions.set(callback, newLastExecution)
-
-        state.delta = (newLastExecution - lastExecution) / 1000
-        callback(state)
-      }
-    }
-  }
-
-  const stage = options?.stage || 0
-  if (!callbacks.has(stage)) {
-    callbacks.set(stage, new Set())
-  }
-  callbacks.get(stage)?.add(throttledCallback)
-
-  if (!running) {
-    running = true
-    // Reset time to avoid large delta after pause
-    animationFrameId = requestAnimationFrame(time => {
-      previousTime = Math.round(time) // To avoid microseconds that we might get at the initial call
-      callbackLastExecutions.forEach((_, callback) => callbackLastExecutions.set(callback, time))
-      mainLoop(time)
+const syncLastExecutions = (time: number) => {
+  callbacks.forEach(stageCallbacks => {
+    stageCallbacks.forEach(registered => {
+      registered.lastExecution = time
     })
-  }
-
-  return () => {
-    callbacks.get(stage)?.delete(throttledCallback)
-    if (callbacks.get(stage)?.size === 0) {
-      callbacks.delete(stage)
-    }
-  }
+  })
 }
 
-export const pauseMainLoop = () => {
+const stopMainLoop = () => {
   running = false
   if (animationFrameId !== null) {
     cancelAnimationFrame(animationFrameId)
@@ -116,14 +106,65 @@ export const pauseMainLoop = () => {
   }
 }
 
+const startMainLoop = () => {
+  if (running) return
+
+  running = true
+  // The first animation frame after starting becomes the new time base: `previousTime` and every
+  // callback's last execution are reset to it, so time spent paused never leaks into a delta.
+  animationFrameId = requestAnimationFrame(time => {
+    animationFrameId = null
+    if (!running) return
+
+    previousTime = time
+    syncLastExecutions(time)
+    mainLoop(time)
+  })
+}
+
+export const addMainLoopEffect = (
+  callback: MainLoopEffectCallback,
+  options?: MainLoopEffectOptions,
+) => {
+  const stage = options?.stage || 0
+  const registered: RegisteredCallback = {
+    callback,
+    throttle: options?.throttle || 0,
+    lastExecution: running ? state.time : 0,
+  }
+
+  if (!callbacks.has(stage)) {
+    callbacks.set(stage, new Set())
+  }
+  callbacks.get(stage)?.add(registered)
+
+  startMainLoop()
+
+  let unsubscribed = false
+  return () => {
+    if (unsubscribed) return
+    unsubscribed = true
+
+    const stageCallbacks = callbacks.get(stage)
+    stageCallbacks?.delete(registered)
+    if (stageCallbacks && stageCallbacks.size === 0) {
+      callbacks.delete(stage)
+    }
+
+    // Deleting the subscription also deletes its throttle record, so registering the same
+    // function again starts from a fresh last execution time.
+    if (callbacks.size === 0) {
+      stopMainLoop()
+    }
+  }
+}
+
+export const pauseMainLoop = () => {
+  stopMainLoop()
+}
+
 export const resumeMainLoop = () => {
-  if (!running && callbacks.size > 0) {
-    running = true
-    // Reset time to avoid large delta after pause
-    animationFrameId = requestAnimationFrame(time => {
-      previousTime = time
-      callbackLastExecutions.forEach((_, callback) => callbackLastExecutions.set(callback, time))
-      mainLoop(time)
-    })
+  if (callbacks.size > 0) {
+    startMainLoop()
   }
 }

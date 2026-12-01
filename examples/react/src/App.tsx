@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 
 import {
   Listeners,
@@ -92,16 +92,66 @@ const KeyboardSection = () => {
   )
 }
 
+const MainLoopPlayer = () => {
+  const trackRef = useRef<HTMLDivElement>(null)
+  const playerRef = useRef<HTMLDivElement>(null)
+  const deltaRef = useRef<HTMLSpanElement>(null)
+  const positionRef = useRef(0)
+
+  useMainLoop(({ delta }) => {
+    const track = trackRef.current
+    const player = playerRef.current
+    if (!track || !player) return
+
+    const trackWidth = track.clientWidth - player.clientWidth
+    if (trackWidth > 0) {
+      // A frame delta inflated by time spent paused would teleport the player across the track
+      positionRef.current = (positionRef.current + delta * 120) % trackWidth
+      if (positionRef.current < 0) positionRef.current += trackWidth
+      player.style.transform = `translateX(${positionRef.current}px)`
+    }
+
+    deltaRef.current!.textContent = `${String(Math.round(delta * 1000))} ms`
+  })
+
+  return (
+    <div className="mt-3">
+      <div className="mb-1 flex items-center justify-between">
+        <b>Recovered delta</b>
+        <span className="tabular-nums" ref={deltaRef} />
+      </div>
+      <div
+        ref={trackRef}
+        className="relative h-10 overflow-hidden rounded-md border border-slate-500"
+      >
+        <div
+          ref={playerRef}
+          className="absolute left-0 top-1 size-8 rounded bg-red-500 transition-none"
+          title="Player"
+        />
+      </div>
+      <div className="mt-1 text-sm text-slate-400">
+        The player moves every frame using <code>delta</code>. Pause with the button or by switching
+        tabs; on resume it must continue from where it was instead of jumping.
+      </div>
+    </div>
+  )
+}
+
 const UI = ({
   mousePosRef,
   mouseMoveRef,
   windowSizeRef,
   scrollYRef,
+  isMainLoopPaused,
+  onToggleMainLoopPause,
 }: {
   mousePosRef: RefObject<HTMLSpanElement | null>
   mouseMoveRef: RefObject<HTMLSpanElement | null>
   windowSizeRef: RefObject<HTMLSpanElement | null>
   scrollYRef: RefObject<HTMLDivElement | null>
+  isMainLoopPaused: boolean
+  onToggleMainLoopPause: () => void
 }) => {
   const mainLoopRef = useRef<HTMLDivElement>(null)
   const mainLoopThrottledRef = useRef<HTMLDivElement>(null)
@@ -301,6 +351,15 @@ const UI = ({
               <b>useMainLoop (throttled)</b>
             </div>
             <div className="tabular-nums" ref={mainLoopThrottledRef} />
+            <div className="mt-2 flex items-center gap-2">
+              <button className="btn" onClick={onToggleMainLoopPause}>
+                {isMainLoopPaused ? 'Resume main loop' : 'Pause main loop'}
+              </button>
+              {isMainLoopPaused && (
+                <span className="text-sm text-slate-400">Paused (button or hidden tab)</span>
+              )}
+            </div>
+            <MainLoopPlayer />
           </section>
           <section>
             <h2 className="section-heading">🍃 Tailwind</h2>
@@ -355,6 +414,20 @@ const App = () => {
   const mouseMoveRef = useRef<HTMLSpanElement>(null)
   const windowSizeRef = useRef<HTMLSpanElement>(null)
   const scrollYRef = useRef<HTMLDivElement>(null)
+  const [isManuallyPaused, setIsManuallyPaused] = useState(false)
+  const [isPageVisible, setIsPageVisible] = useState(true)
+
+  // Both the pause button and page visibility feed the same derived state, applied through a
+  // single path so they can never fight each other or take a different route into the loop.
+  const isMainLoopPaused = isManuallyPaused || !isPageVisible
+
+  const applyMainLoopPaused = useCallback((isPaused: boolean) => {
+    isPaused ? pauseMainLoop() : resumeMainLoop()
+  }, [])
+
+  useEffect(() => {
+    applyMainLoopPaused(isMainLoopPaused)
+  }, [applyMainLoopPaused, isMainLoopPaused])
 
   return (
     <>
@@ -363,6 +436,8 @@ const App = () => {
         mouseMoveRef={mouseMoveRef}
         windowSizeRef={windowSizeRef}
         scrollYRef={scrollYRef}
+        isMainLoopPaused={isMainLoopPaused}
+        onToggleMainLoopPause={() => setIsManuallyPaused(isPaused => !isPaused)}
       />
       {false && <EventNotification ref={eventNotificationRef} />}
       <Listeners
@@ -411,7 +486,7 @@ const App = () => {
         onPageVisibilityChange={({ isPageVisible }) => {
           resetKeyboard()
           resetMouse()
-          isPageVisible ? resumeMainLoop() : pauseMainLoop()
+          setIsPageVisible(isPageVisible)
         }}
         onResize={({ width, height }) => {
           console.log(`onResize – width: ${width}, height: ${height}`)
