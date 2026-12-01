@@ -4,6 +4,15 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 
 ## [Unreleased]
 
+### Fixed
+- The `--audio` loudness envelope now follows the rendered range: it is analysed from `--start` (not from the
+  head of the file) and injected as `{ start, rate, rms, low, mid, high }`, so `audio(t)` in the scene is the
+  loudness of the track at `t` itself and every `--workers` instance sees the same aligned envelope. With
+  `--stills`, a still at `t` reads the track at `t` (still times are on the scene timeline; `--start` is now
+  flagged as ignored there). A `--start` past the end of the track and an undecodable file are clear errors,
+  and a track shorter than the rendered range warns and pads the envelope with silence instead of silently
+  holding the last loudness.
+
 ## [0.4.0] - 2026-12-01
 
 Renders that fail loudly, correct BT.709 colour, a stricter `--doctor`, and many small CLI and documentation fixes.

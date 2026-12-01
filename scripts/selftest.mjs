@@ -118,6 +118,10 @@ test('math helpers', async () => {
   globalThis.window = { __audio: { rate: 10, rms: [0, 1], low: [0, 1], mid: [0, 1], high: [0, 1] } };
   assert.equal(m.audio(0.05).rms, 0.5);
   assert.equal(m.audio(99).low, 1);
+  globalThis.window = { __audio: { start: 2, rate: 8, rms: [0, 1], low: [0, 1], mid: [0, 1], high: [0, 1] } };
+  assert.equal(m.audio(2.0625).rms, 0.5); // the envelope starts at 2 s: audio(t) maps t into it
+  assert.equal(m.audio(1).rms, 0); // before the envelope start: the first sample
+  assert.equal(m.audio(99).low, 1);
   delete globalThis.window;
 });
 
@@ -480,26 +484,96 @@ test('page errors during a render exit non-zero unless --allow-errors', () => {
   ok([scene, '--stills', '0.2', '--out', path.join(tmp, 'errors-stills-clean'), ...SIZE]); // no error before t = 0.5
 });
 
-test('--audio: envelope reaches the page and the track is muxed (and offset by --start)', () => {
+test('--audio: the envelope follows --start, reaches every worker and the track is muxed in sync', () => {
   const wav = path.join(tmp, 'a.wav');
+  // 4 s: quiet, loud, quiet, loud — one second each, so the loudness at t identifies the second.
+  const g = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-f', 'lavfi', '-i', 'sine=f=440:d=1',
+    '-filter_complex', '[0]atrim=0:1[q0];[0]atrim=1:2[q1];[q0][1][q1][1]concat=n=4:v=0:a=1', wav]);
+  assert.equal(g.status, 0, String(g.stderr));
+  // The bar height is the envelope level at t, read the way audio(t) in lib/math.js reads it.
+  const scene = writeScene('audio', `<!doctype html><meta charset=utf-8><body style="margin:0"><canvas id=c></canvas><script>
+    const c = document.getElementById('c'); c.width = innerWidth; c.height = innerHeight; const g = c.getContext('2d');
+    window.__duration = 4;
+    window.seek = (t) => { const A = window.__audio; const lvl = A ? A.rms[Math.min(A.rms.length - 1, Math.max(0, Math.floor((t - (A.start || 0)) * A.rate)))] : 0.5;
+      g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height * lvl); };
+    console.log('envelope start=' + (window.__audio && window.__audio.start) + ' samples=' + (window.__audio && window.__audio.rms.length));
+    window.seek(0); window.__ready = true;</script>`);
+  // Full range: the envelope starts at 0 and the first frame sits in the quiet first second.
+  const f = path.join(tmp, 'audio.mp4');
+  const full = ok([scene, '--out', f, '--audio', wav, '--verbose', ...SIZE]);
+  assert.match(full, /envelope start=0 samples=240/); // the 4 s track at 60 samples/s
+  assert.ok(probe(f).audio, 'audio stream present');
+  assert.equal(firstFrameRGBA(f, 320, 180)(160, 5)[0], 0, 'silent start: nothing drawn');
+  // --start 1: the envelope starts at 1 s and the first frame lands on the loud second.
+  const g2 = path.join(tmp, 'audio_start1.mp4');
+  const started = ok([scene, '--out', g2, '--audio', wav, '--start', '1', '--verbose', ...SIZE]);
+  assert.match(started, /envelope start=1 samples=180/); // the 3 s of the track from 1 s on
+  assert.ok(firstFrameRGBA(g2, 320, 180)(160, 5)[0] > 200, 'starting at 1 s lands on the loud part');
+  // --start 2: the first frame is back in a quiet second — the envelope follows the render range.
+  const g3 = path.join(tmp, 'audio_start2.mp4');
+  ok([scene, '--out', g3, '--audio', wav, '--start', '2', ...SIZE]);
+  assert.equal(firstFrameRGBA(g3, 320, 180)(160, 5)[0], 0, 'starting at 2 s lands on the quiet part');
+  // --workers: every Chrome instance is handed the same aligned envelope.
+  const w = path.join(tmp, 'audio_workers.mp4');
+  const workers = ok([scene, '--out', w, '--audio', wav, '--start', '1', '--end', '2', '--workers', '3', '--verbose', ...SIZE]);
+  assert.ok((workers.match(/envelope start=1 samples=120/g) || []).length >= 3, 'each worker logged the same envelope');
+  assert.ok(firstFrameRGBA(w, 320, 180)(160, 5)[0] > 200, 'the worker render also starts on the loud part');
+});
+
+test('--audio: a short track, a --start past the track and an undecodable file are reported clearly', () => {
+  const scene = writeScene('audio-errors', '<!doctype html><script>window.__duration=10;window.seek=()=>{};window.__ready=true;</script>');
+  const wav = path.join(tmp, 'short.wav');
+  const g = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=440:d=2', wav]);
+  assert.equal(g.status, 0, String(g.stderr));
+  // --start beyond the end of the track: a clear error, not a silently empty envelope.
+  const past = run([scene, '--out', path.join(tmp, 'past-audio.mp4'), '--audio', wav, '--start', '5', ...SIZE]);
+  assert.notEqual(past.code, 0, past.out);
+  assert.match(past.out, /--start 5s is at or past the end of the audio file/);
+  // A track shorter than the rendered range: a warning, and the video is cut to the audio.
+  const short = path.join(tmp, 'short-audio.mp4');
+  const out = ok([scene, '--out', short, '--audio', wav, '--duration', '4', ...SIZE]);
+  assert.match(out, /the audio file ends at 2\.\d\ds, before the end of the rendered range \(4\.00s\)/);
+  assert.ok(Number(probe(short).video.nb_read_frames) < 120, 'the video is cut to the audio length');
+  // A file that is not audio at all: the decode failure is named.
+  const garbage = path.join(tmp, 'not-audio.mp3');
+  fs.writeFileSync(garbage, 'this is not an audio file');
+  const bad = run([scene, '--out', path.join(tmp, 'bad-audio.mp4'), '--audio', garbage, ...SIZE]);
+  assert.notEqual(bad.code, 0, bad.out);
+  assert.match(bad.out, /could not decode/);
+});
+
+test('--audio: stills read the track at the still time and the smoke test takes --audio', () => {
+  const wav = path.join(tmp, 'stills.wav');
   // 1 s of silence followed by 1 s of a loud tone
   const g = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-f', 'lavfi', '-i', 'sine=f=440:d=1',
     '-filter_complex', '[0]atrim=0:1[s];[s][1]concat=n=2:v=0:a=1', wav]);
   assert.equal(g.status, 0, String(g.stderr));
-  const scene = writeScene('audio', `<!doctype html><meta charset=utf-8><body style="margin:0"><canvas id=c></canvas><script>
+  const scene = writeScene('audio-stills', `<!doctype html><meta charset=utf-8><body style="margin:0"><canvas id=c></canvas><script>
     const c = document.getElementById('c'); c.width = innerWidth; c.height = innerHeight; const g = c.getContext('2d');
     window.__duration = 2;
-    window.seek = (t) => { const A = window.__audio; const lvl = A ? A.rms[Math.min(A.rms.length - 1, Math.floor(t * A.rate))] : 0.5;
+    window.seek = (t) => { const A = window.__audio; const lvl = A ? A.rms[Math.min(A.rms.length - 1, Math.max(0, Math.floor((t - (A.start || 0)) * A.rate)))] : 0.5;
       g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height * lvl); };
+    console.log('envelope start=' + (window.__audio && window.__audio.start));
     window.seek(0); window.__ready = true;</script>`);
-  const f = path.join(tmp, 'audio.mp4');
-  ok([scene, '--out', f, '--audio', wav, ...SIZE]);
+  const d = path.join(tmp, 'audio-stills-out');
+  const out = ok([scene, '--stills', '0.5,1.5', '--audio', wav, '--out', d, '--verbose', ...SIZE]);
+  assert.match(out, /envelope start=0/); // still times are on the scene timeline: a still at t reads the track at t
+  const topPixel = (name) => { const r = spawnSync('ffmpeg', ['-v', 'error', '-i', path.join(d, name), '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], { maxBuffer: 1 << 26 }); assert.equal(r.status, 0, String(r.stderr)); return r.stdout[(5 * 320 + 160) * 4]; };
+  assert.equal(topPixel('frame_000.50s.png'), 0, 'the still at 0.5 s sits in the quiet second');
+  assert.ok(topPixel('frame_001.50s.png') > 200, 'the still at 1.5 s sits in the loud second');
+  // --start does not combine with --stills: it is ignored with a warning, not added to the still time.
+  const ignored = ok([scene, '--stills', '0.5', '--start', '1', '--audio', wav, '--out', path.join(tmp, 'audio-stills-start'), ...SIZE]);
+  assert.match(ignored, /--start is ignored with --stills/);
+  // The smoke-test scene tints its background with the envelope level at t and logs the envelope's origin,
+  // so the alignment shows up in the page log and in the pixels of the first frame.
+  const f = path.join(tmp, 'smoke-audio.mp4');
+  const loud = ok([smoke, '--out', f, '--audio', wav, '--start', '1', '--duration', '1', '--verbose', ...SIZE]);
+  assert.match(loud, /audio envelope: start=1 /);
   assert.ok(probe(f).audio, 'audio stream present');
-  const quiet = firstFrameRGBA(f, 320, 180);
-  assert.equal(quiet(160, 5)[0], 0, 'silent start: nothing drawn');
-  const g2 = path.join(tmp, 'audio_start1.mp4');
-  ok([scene, '--out', g2, '--audio', wav, '--start', '1', ...SIZE]);
-  assert.ok(firstFrameRGBA(g2, 320, 180)(160, 5)[0] > 200, 'starting at 1 s lands on the loud part');
+  assert.ok(firstFrameRGBA(f, 320, 180)(2, 2)[0] > 100, 'first frame at 1 s shows the loud second');
+  const quiet = path.join(tmp, 'smoke-audio-quiet.mp4');
+  ok([smoke, '--out', quiet, '--audio', wav, '--duration', '1', ...SIZE]);
+  assert.ok(firstFrameRGBA(quiet, 320, 180)(2, 2)[0] < 40, 'first frame at 0 s sits in the quiet second');
 });
 
 test('remote files are cached, so a second render works offline', async () => {

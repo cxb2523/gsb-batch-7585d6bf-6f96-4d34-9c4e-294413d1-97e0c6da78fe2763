@@ -9,7 +9,7 @@ dependency-free WebGL example).
 | `window.seek(t)` | yes | Draw the frame for time `t` (seconds, float) **synchronously**, then return. |
 | `window.__ready = true` | yes | Set once everything is loaded and `seek(0)` would show a complete frame. |
 | `window.__duration` | no | Length in seconds. Without it pass `--duration`. |
-| `window.__audio` | injected | With `--audio`: `{ rate, rms, low, mid, high }`, 60 samples/s, each 0..1, available before your scripts run. Read it from `seek(t)` (see `audio(t)` in `lib/math.js`). |
+| `window.__audio` | injected | With `--audio`: `{ start, rate, rms, low, mid, high }`, 60 samples/s, each 0..1, available before your scripts run. The envelope covers the rendered range: sample 0 is `start` seconds on the scene timeline (`--start` for a video, 0 for stills), so the value at scene time `t` is the loudness of the track at `t`. Read it with `audio(t)` in `lib/math.js`, which applies the offset for you. |
 | `--query "a&b=1"` | option | Appended to the page URL, so a page can switch behaviour (for example `alpha`) via `location.search`. |
 | `?live` in the URL | convention | Play as a real-time loop in a normal browser tab (`render.mjs scene.html --serve` prints the link). |
 

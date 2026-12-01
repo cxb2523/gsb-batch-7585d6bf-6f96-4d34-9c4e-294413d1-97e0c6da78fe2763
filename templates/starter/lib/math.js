@@ -73,14 +73,17 @@ export function rng(seed = 1) {
 
 /**
  * Loudness of the soundtrack at time t, when the video is rendered with `--audio track.mp3`.
- * render.mjs injects window.__audio = { rate, rms, low, mid, high } (60 samples/s, each 0..1) before the page loads.
- * Returns zeros without audio, so the same scene still renders silently. Pure function of t, like everything else.
+ * render.mjs injects window.__audio = { start, rate, rms, low, mid, high } (60 samples/s, each 0..1)
+ * before the page loads. The envelope covers the rendered range: sample 0 is `start` seconds on the
+ * scene timeline (--start for a video, 0 for stills), so audio(t) is the loudness of the track at t
+ * itself. Returns zeros without audio, so the same scene still renders silently. Pure function of t,
+ * like everything else.
  *   const { low } = audio(t);  mesh.scale.setScalar(1 + low * 0.25);   // pulse on the bass
  */
 export function audio(t) {
   const A = typeof window !== 'undefined' ? window.__audio : null;
   if (!A || !A.rms.length) return { rms: 0, low: 0, mid: 0, high: 0 };
-  const x = Math.max(0, t) * A.rate, i = Math.min(A.rms.length - 1, Math.floor(x)), j = Math.min(A.rms.length - 1, i + 1), f = x - Math.floor(x);
+  const x = Math.max(0, t - (A.start || 0)) * A.rate, i = Math.min(A.rms.length - 1, Math.floor(x)), j = Math.min(A.rms.length - 1, i + 1), f = x - Math.floor(x);
   const at = (k) => lerp(A[k][i], A[k][j], f);
   return { rms: at('rms'), low: at('low'), mid: at('mid'), high: at('high') };
 }

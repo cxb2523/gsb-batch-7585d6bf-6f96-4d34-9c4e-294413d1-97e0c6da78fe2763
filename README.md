@@ -138,6 +138,7 @@ node scripts/render.mjs my-video/index.html --out video.mp4 --workers 4
 node scripts/render.mjs my-video/index.html --out logo.webm --alpha --query alpha
 
 # soundtrack: muxed in, and its loudness (rms/low/mid/high) is available to the scene as audio(t)
+# (the envelope follows the rendered range: with --start 3, audio(3) is the loudness at 3 s of the track)
 node scripts/render.mjs my-video/index.html --out video.mp4 --audio track.mp3
 ```
 

@@ -43,8 +43,9 @@
  *   --no-cache                   do not cache remote files (CDN) on disk; default caches them so renders work offline
  *   --cache-dir dir              cache location (default ~/.cache/cinematic-3d-video)
  *
- * Audio: with --audio the loudness envelope (rms/low/mid/high, 60 per second, 0..1) is injected as
- * window.__audio before the page loads; see audio() in templates/starter/lib/math.js.
+ * Audio: with --audio the loudness envelope (rms/low/mid/high, 60 per second, 0..1) of the rendered range is
+ * injected as window.__audio before the page loads; see audio() in templates/starter/lib/math.js. The envelope
+ * starts at --start, so audio(t) is the loudness of the track at that moment, and the muxed track stays in sync.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -453,14 +454,23 @@ async function enableCache(cdp, S, sessionId, { dir, origin }) {
 
 // ---------------------------------------------------------------- audio analysis
 // Loudness envelope of the soundtrack so a scene can react to the music: rms plus three bands
-// (low < 200 Hz, mid, high > 2 kHz), 60 samples per second, each scaled to 0..1.
-function analyseAudio(file, seconds) {
+// (low < 200 Hz, mid, high > 2 kHz), 60 samples per second, each scaled to 0..1. Only the rendered
+// range is analysed: sample 0 sits at `start` seconds on the scene timeline (--start for a video,
+// 0 for stills), and the injected `start` lets audio(t) map a scene time to the loudness of the
+// track at that moment — rendering from --start 3 reads the file at 3 s, not at 0 s.
+function analyseAudio(file, start, seconds, { needed = seconds, whenShort = '' } = {}) {
   const sr = 8000, rate = 60, win = Math.round(sr / rate);
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-t', String(seconds), '-ac', '1', '-ar', String(sr), '-f', 's16le', '-'], { maxBuffer: 1 << 30 });
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-ss', String(start), '-i', file, '-t', String(seconds), '-ac', '1', '-ar', String(sr), '-f', 's16le', '-'], { maxBuffer: 1 << 30 });
   if (r.error || r.status !== 0) die(`could not decode the audio file: ${file}${r.stderr?.length ? '\n' + r.stderr : ''}`);
-  const buf = r.stdout, frames = Math.floor(buf.length / 2 / win);
+  const buf = r.stdout, want = Math.max(1, Math.round(seconds * rate));
+  const frames = Math.floor(buf.length / 2 / win);
+  if (frames === 0) {
+    die(start > 0
+      ? `--start ${start}s is at or past the end of the audio file: ${file} has no samples there. Pick an earlier --start or a longer track.`
+      : `could not decode any audio samples from ${file} (empty or unsupported audio file?)`);
+  }
   const aLow = 1 - Math.exp(-2 * Math.PI * 200 / sr), aMid = 1 - Math.exp(-2 * Math.PI * 2000 / sr);
-  const out = { rate, rms: [], low: [], mid: [], high: [] };
+  const out = { start, rate, rms: [], low: [], mid: [], high: [] };
   let y1 = 0, y2 = 0;
   for (let f = 0; f < frames; f++) {
     let s = 0, l = 0, m = 0, h = 0;
@@ -471,6 +481,13 @@ function analyseAudio(file, seconds) {
       s += x * x; l += y1 * y1; m += mi * mi; h += hi * hi;
     }
     out.rms.push(Math.sqrt(s / win)); out.low.push(Math.sqrt(l / win)); out.mid.push(Math.sqrt(m / win)); out.high.push(Math.sqrt(h / win));
+  }
+  // The file ends inside the rendered range: say so and pad the envelope with silence, so audio(t)
+  // reads 0 past the end of the track instead of holding the last loudness for the rest of the video.
+  if (frames < Math.round(needed * rate) - 2) {
+    const endsAt = start + frames / rate;
+    console.error(`Warning: the audio file ends at ${endsAt.toFixed(2)}s, before the end of the rendered range (${(start + needed).toFixed(2)}s); the envelope is silence past ${endsAt.toFixed(2)}s${whenShort ? ` and ${whenShort}` : ''}.`);
+    for (const k of ['rms', 'low', 'mid', 'high']) while (out[k].length < want) out[k].push(0);
   }
   for (const k of ['rms', 'low', 'mid', 'high']) {
     const sorted = [...out[k]].sort((a, b) => a - b);
@@ -608,6 +625,7 @@ async function main() {
   const endOpt = o.end !== undefined ? parseNumberOpt(o.end, 0, '--end', { min: 0 }) : undefined;
   const durationOpt = o.duration !== undefined ? parseNumberOpt(o.duration, 0, '--duration', { min: 0, exclusiveMin: true }) : undefined;
   if (!stills && endOpt !== undefined && !(endOpt > t0)) die(`--end (${endOpt}s) must be after --start (${t0}s)`);
+  if (stills && o.start !== undefined) console.error('Warning: --start is ignored with --stills; still times are on the scene timeline.');
   if (!stills && endOpt !== undefined && durationOpt !== undefined) {
     console.error(`Warning: --end and --duration were both given; using --end ${endOpt}s and ignoring --duration ${durationOpt}s.`);
   }
@@ -691,13 +709,16 @@ async function main() {
 
     let audio = null;
     if (audioFile && !stills) {
-      audio = analyseAudio(audioFile, t1 + 1);
-      console.error(`Audio envelope: ${audio.rms.length} samples (${audio.rate}/s) injected as window.__audio`);
+      // The envelope covers exactly the rendered range [t0, t1] (plus a 1 s tail), so audio(t) in the
+      // scene is the loudness of the track at that moment and every worker gets the same aligned envelope.
+      audio = analyseAudio(audioFile, t0, t1 - t0 + 1, { needed: t1 - t0, whenShort: 'the video is cut to the audio length' });
+      console.error(`Audio envelope: ${audio.rms.length} samples (${audio.rate}/s) from ${t0}s injected as window.__audio`);
       await closeAll();
       probe = await open(software, audio);
       await prepare(probe.S);
     } else if (audioFile && stills) {
-      const a = analyseAudio(audioFile, Math.max(...stills) + 1);
+      // Still times are on the scene timeline: a still at t reads the track at t (--start does not apply).
+      const a = analyseAudio(audioFile, 0, Math.max(...stills) + 1, { needed: Math.max(...stills), whenShort: 'stills past that time read silence' });
       await closeAll();
       probe = await open(software, a);
       await prepare(probe.S);

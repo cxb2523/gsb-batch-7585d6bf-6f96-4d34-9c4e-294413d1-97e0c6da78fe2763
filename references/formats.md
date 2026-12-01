@@ -7,9 +7,10 @@
   which would encode everything twice.
 - **Audio:** `--audio track.mp3` muxes it in and trims to the video (aligned with `--start` too). To change only the sound later:
   `ffmpeg -i video.mp4 -i new.mp3 -map 0:v -map 1:a -c:v copy -shortest out.mp4`.
-- **Music-reactive scenes:** with `--audio`, the loudness is analysed up front and exposed to the page, so a scene can
-  stay a pure function of `t`: `import { audio } from './lib/stage.js'; const { low, mid, high, rms } = audio(t);`
-  (each 0..1; `low` is the bass). Use it for scale pulses, light intensity, bloom strength. Without `--audio` it returns zeros.
+- **Music-reactive scenes:** with `--audio`, the loudness of the rendered range is analysed up front and exposed to
+  the page, so a scene can stay a pure function of `t`: `import { audio } from './lib/stage.js'; const { low, mid, high, rms } = audio(t);`
+  (each 0..1; `low` is the bass). `audio(t)` is the loudness of the track at `t` itself, also with `--start`. Use it
+  for scale pulses, light intensity, bloom strength. Without `--audio` it returns zeros.
 - **Transparent video:** `--alpha --out clip.webm` (or `.mov`, ProRes 4444). The scene must have a transparent background
   (no `scene.background`, a transparent clear colour, `body { background: transparent }`); check one still first.
   The page can read `--query alpha` from `location.search` to switch its background off.
