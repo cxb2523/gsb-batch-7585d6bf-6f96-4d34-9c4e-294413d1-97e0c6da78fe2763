@@ -92,6 +92,12 @@ export type BuildingStateUpgrading = Readonly<{
    * The total duration it takes to upgrade this building.
    */
   initialDuration: Duration
+
+  /**
+   * The internal buffer inherited from the producing state. It is restored once the upgrade is finished or cancelled so
+   * that no fractional resources are lost.
+   */
+  internalBuffer?: ResourceRecord
 }>
 
 /**

@@ -17,7 +17,7 @@ function cancelUpgrade() {
   // TODO: Determine the refunds.
 
   buildings.value[props.buildingAreaId] = {
-    internalBuffer: new ResourceRecord(),
+    internalBuffer: props.buildingState.internalBuffer ?? new ResourceRecord(),
     level: props.buildingState.level,
     state: 'producing',
     type: props.buildingType,

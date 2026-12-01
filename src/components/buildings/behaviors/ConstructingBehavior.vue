@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { useGameStateStore } from '@/composables/useGameStateStore.js'
 import { useGameTimeStore } from '@/composables/useGameTimeStore.js'
-import { ResourceRecord } from '@/game-logic/resources.js'
-import { Duration } from '@/utils/duration.js'
-import { storeToRefs } from 'pinia'
+import { settleBuildingTick } from '@/game-logic/building-settlement.js'
 import type { BuildingAreaId, BuildingStateInConstruction, BuildingType } from '@/game-logic/types.js'
 
 const props = defineProps<{
@@ -12,29 +10,16 @@ const props = defineProps<{
   state: BuildingStateInConstruction
 }>()
 
-const { onTick } = useGameTimeStore()
-const { buildings } = storeToRefs(useGameStateStore())
+const { claimBuildingSettlement, onTick } = useGameTimeStore()
+const gameState = useGameStateStore()
 
 onTick(({ deltaGameSeconds }) => {
-  const durationRemaining = props.state.durationRemaining.minus(Duration.fromSeconds(deltaGameSeconds))
-
-  if (durationRemaining.milliseconds.gt(0)) {
-    buildings.value[props.areaId] = {
-      durationRemaining,
-      initialDuration: props.state.initialDuration,
-      level: 0,
-      state: 'in-construction',
-      type: props.buildingType,
-    }
-    return
-  }
-
-  buildings.value[props.areaId] = {
-    internalBuffer: new ResourceRecord(),
-    level: 1,
-    state: 'producing',
-    type: props.buildingType,
-  }
+  settleBuildingTick({
+    areaId: props.areaId,
+    claimSettlement: claimBuildingSettlement,
+    deltaGameSeconds,
+    state: gameState,
+  })
 })
 </script>
 

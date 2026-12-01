@@ -63,6 +63,7 @@ function upgradeBuilding() {
   buildings.value[props.buildingAreaId] = {
     durationRemaining: upgradeBuildingDuration.value,
     initialDuration: upgradeBuildingDuration.value,
+    internalBuffer: props.buildingState.internalBuffer,
     level: props.buildingState.level,
     state: 'upgrading',
     type: props.buildingType,

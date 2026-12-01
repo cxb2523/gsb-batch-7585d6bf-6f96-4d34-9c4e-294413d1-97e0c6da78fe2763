@@ -14,8 +14,7 @@
     "env.d.ts",
     "src/**/*",
     "src/**/*.vue",
-    "auto-imports.d.ts",
-    "components.d.ts"
+    "tests/**/*.ts"
   ],
   "exclude": [
     "src/**/__tests__/*"

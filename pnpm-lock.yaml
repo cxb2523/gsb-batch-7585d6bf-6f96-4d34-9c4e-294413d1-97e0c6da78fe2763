@@ -90,6 +90,9 @@ importers:
       postprocessing:
         specifier: ~6.36.7
         version: 6.36.7(three@0.168.0)
+      tailwindcss:
+        specifier: ~4.1.3
+        version: 4.1.3
       three:
         specifier: ~0.168.0
         version: 0.168.0
