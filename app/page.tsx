@@ -29,6 +29,7 @@ import DarkSwitch from '@/components/theme-switch/Switch';
 import { useTheme } from '@/providers/ThemeProvider';
 import { Theme } from '@/enums/Theme';
 import ActionsService from '@/services/actions.service';
+import ExportService from '@/services/export.service';
 import GithubCard from '@/components/GithubCard';
 // import { useSocket } from '@/providers/SocketProvider';
 
@@ -370,9 +371,10 @@ export default function Home() {
 
     animate();
 
-    //change theme of existing shapes
+    //change theme of existing shapes: Store, undo/redo stacks and the HTML
+    //text layer are updated together with a shared visited set so that a shape
+    //referenced from several places is recolored exactly once.
     Store.changeTheme(theme, parentRef.current as HTMLElement);
-    UndoRedoService.changeTheme(theme);
 
     document.addEventListener('keydown', keyDownHandler);
     document.addEventListener('paste', pasteImageHandler);
@@ -561,7 +563,7 @@ export default function Home() {
   }, []);
 
   const getCanvasData = useCallback(() => {
-    return canvasRef.current?.toDataURL();
+    return ExportService.getCanvasData(canvasRef.current);
   }, []);
 
   return (

@@ -1,8 +1,8 @@
 import { Button } from '@heroui/react';
 import React from 'react';
 import { Copy, Download } from 'lucide-react';
-import { CanvasThemeColor, Theme } from '@/enums/Theme';
 import { useTheme } from '@/providers/ThemeProvider';
+import ExportService from '@/services/export.service';
 
 interface ExportButtonsProps {
   canvasData: string | undefined;
@@ -11,25 +11,15 @@ interface ExportButtonsProps {
 
 export default function ExportButtons({ canvasData, includeBackground }: ExportButtonsProps) {
   const { theme } = useTheme();
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (includeBackground) {
-      const img = new Image();
-      img.src = canvasData || '';
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        canvas.width = img.width;
-        canvas.height = img.height;
-        ctx.fillStyle = theme === Theme.Dark ? CanvasThemeColor.Dark : CanvasThemeColor.Light;
-        ctx?.fillRect(0, 0, canvas.width, canvas.height);
-        ctx?.drawImage(img, 0, 0);
+      const dataUrl = await ExportService.exportWithBackground(canvasData, theme);
+      if (!dataUrl) return;
 
-        const a = document.createElement('a');
-        a.href = canvas.toDataURL('image/png');
-        a.download = 'canvas.png';
-        a.click();
-      };
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = 'canvas.png';
+      a.click();
     } else {
       const a = document.createElement('a');
       a.href = canvasData || '';
@@ -38,8 +28,17 @@ export default function ExportButtons({ canvasData, includeBackground }: ExportB
     }
   };
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!canvasData) return;
+
+    if (includeBackground) {
+      const blob = await ExportService.exportBlobWithBackground(canvasData, theme);
+      if (blob) {
+        const item = new ClipboardItem({ 'image/png': blob });
+        navigator.clipboard.write([item]);
+      }
+      return;
+    }
 
     const img = new Image();
     img.src = canvasData;
@@ -49,10 +48,6 @@ export default function ExportButtons({ canvasData, includeBackground }: ExportB
       if (!ctx) return;
       canvas.width = img.width;
       canvas.height = img.height;
-      if (includeBackground) {
-        ctx.fillStyle = theme === Theme.Dark ? CanvasThemeColor.Dark : CanvasThemeColor.Light;
-        ctx?.fillRect(0, 0, canvas.width, canvas.height);
-      }
       ctx?.drawImage(img, 0, 0);
 
       canvas.toBlob((blob) => {

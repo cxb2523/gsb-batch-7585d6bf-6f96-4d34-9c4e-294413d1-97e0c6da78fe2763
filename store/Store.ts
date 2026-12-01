@@ -9,6 +9,7 @@ import BaseModel from '@/models/base.model';
 import ImageModel from '@/models/image.model';
 import { Theme } from '@/enums/Theme';
 import ThemeService from '@/services/theme.service';
+import UndoRedoService from '@/services/undo.redo.service';
 
 export type Shape =
   | PenModel
@@ -117,12 +118,29 @@ class Store {
     });
   }
 
+  /**
+   * Switches the theme of everything reachable from the whiteboard in one
+   * coordinated pass:
+   *   1. the shapes currently held by the Store,
+   *   2. every from/to copy stored in the undo and redo stacks,
+   *   3. the live HTML text editing layer.
+   *
+   * A single visited set is shared across all three locations so that a shape
+   * referenced from several places (e.g. a deleted shape kept as a `from`
+   * copy) is recolored exactly once and never flipped back. Selection state is
+   * preserved because theming only touches color properties.
+   */
   static changeTheme(theme: Theme, parentDiv: HTMLElement) {
-    //change all shapes themes
-    this.allShapes.forEach((shape) => {
-      ThemeService.changeShapesTheme(shape, theme);
-    });
-    TextModel.changeHtmlTextTheme(parentDiv, theme);
+    ThemeService.applyTheme(
+      theme,
+      parentDiv,
+      this.allShapes,
+      UndoRedoService.getAllHistoryShapes()
+    );
+  }
+
+  static reset() {
+    this.allShapes = [];
   }
 }
 

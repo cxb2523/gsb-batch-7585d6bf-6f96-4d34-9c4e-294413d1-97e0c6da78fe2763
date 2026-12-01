@@ -1,7 +1,8 @@
-import { CanvasThemeColor, Theme } from '@/enums/Theme';
+import { Theme } from '@/enums/Theme';
 import React, { useEffect } from 'react';
 import { useTheme } from '@/providers/ThemeProvider';
 import NextImage from 'next/image';
+import ExportService from '@/services/export.service';
 
 interface PreviewProps {
   canvasData: string | undefined;
@@ -56,7 +57,8 @@ export default function Preview({ canvasData, includeBackground }: PreviewProps)
         const width = img.width;
         const height = img.height;
 
-        ctx.fillStyle = theme === Theme.Dark ? CanvasThemeColor.Dark : CanvasThemeColor.Light;
+        //use the same theme background color as the live canvas
+        ctx.fillStyle = ExportService.getCanvasBackgroundColor(theme);
         ctx.fillRect(0, 0, width, height);
 
         // Draw canvas data on top
@@ -71,7 +73,16 @@ export default function Preview({ canvasData, includeBackground }: PreviewProps)
       <div className={`${theme === Theme.Dark ? 'text-white' : 'text-black'} text-medium`}>
         Preview
       </div>
-      {preview && <NextImage src={preview} alt={''} width={300} height={300} ref={imageRef} className={'rounded-lg'}/>}
+      {preview && (
+        <NextImage
+          src={preview}
+          alt={''}
+          width={300}
+          height={300}
+          ref={imageRef}
+          className={'rounded-lg'}
+        />
+      )}
     </div>
   );
 }

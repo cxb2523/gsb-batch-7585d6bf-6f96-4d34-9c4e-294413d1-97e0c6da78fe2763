@@ -211,26 +211,64 @@ class UndoRedoService {
     }
   }
 
-  static changeTheme(theme: Theme) {
-    function eventCallback() {
-      return (event: UndoRedoEvent) => {
-        const shapeFrom = event.shape.from;
-        if (shapeFrom) {
-          ThemeService.changeShapesTheme(shapeFrom, theme);
-        }
+  /**
+   * Every shape instance (from and to copies) reachable from either stack.
+   * Null entries (e.g. the `from` of a CREATE event) are filtered out.
+   */
+  static getAllHistoryShapes(): Shape[] {
+    const shapes: Shape[] = [];
 
-        const shapeTo = event.shape.to;
-        if (shapeTo) {
-          ThemeService.changeShapesTheme(shapeTo, theme);
-        }
-      };
-    }
+    const collect = (event: UndoRedoEvent) => {
+      if (event.shape.from) {
+        shapes.push(event.shape.from);
+      }
+      if (event.shape.to) {
+        shapes.push(event.shape.to);
+      }
+    };
+
+    this.undoStack.forEach(collect);
+    this.redoStack.forEach(collect);
+
+    return shapes;
+  }
+
+  static getUndoStackSize() {
+    return this.undoStack.length;
+  }
+
+  static getRedoStackSize() {
+    return this.redoStack.length;
+  }
+
+  static reset() {
+    this.undoStack = [];
+    this.redoStack = [];
+    pushFlag = 0;
+  }
+
+  /**
+   * Recolors every from/to copy stored in the undo and redo stacks.
+   *
+   * The same physical object may appear as a `from` in one event and as a
+   * `to` (or as a live Store shape) somewhere else. The shared visited set
+   * guarantees each object is transformed exactly once, so a shape referenced
+   * from both sides is never flipped twice. The set is shared with the Store
+   * theming pass via {@link ThemeService.applyTheme}.
+   */
+  static changeTheme(theme: Theme, visited: WeakSet<object> = new WeakSet<object>()) {
+    const applyToEvent = (event: UndoRedoEvent) => {
+      ThemeService.applyThemeToShape(event.shape.from, theme, visited);
+      ThemeService.applyThemeToShape(event.shape.to, theme, visited);
+    };
 
     //change all shapes themes in undo stack
-    this.undoStack.forEach(eventCallback());
+    this.undoStack.forEach(applyToEvent);
 
     //change all shapes themes in redo stack
-    this.redoStack.forEach(eventCallback());
+    this.redoStack.forEach(applyToEvent);
+
+    return visited;
   }
 }
 
