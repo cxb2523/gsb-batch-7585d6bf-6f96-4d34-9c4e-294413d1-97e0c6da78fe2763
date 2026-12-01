@@ -1,0 +1,46 @@
+@import 'tailwindcss';
+
+body {
+  background-color: #111;
+  color: #eee;
+}
+
+html,
+body,
+#__next,
+canvas {
+  height: 100%;
+  width: 100%;
+}
+
+footer a {
+  text-decoration: underline;
+}
+
+@keyframes low-health-opacity {
+  0% {
+    opacity: 0.3;
+  }
+  100% {
+    opacity: 0.8;
+  }
+}
+
+@keyframes damageNumber {
+  0% {
+    opacity: 1;
+    transform: scale(1.8) translateY(0);
+  }
+  10% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  90% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1) translateY(-30px);
+  }
+}
