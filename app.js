@@ -22,7 +22,10 @@ const GameState = {
     volume: 0.7,
     vibrateEnabled: true,
     currentTheme: 'neon',
-    replayIndex: -1
+    replayIndex: -1,
+    // True while a loaded replay owns the board. Bot automation is paused
+    // until the replay ends or the user takes over by clicking the board.
+    replayActive: false
 };
 
 // === STATS & ACHIEVEMENTS ===
@@ -271,6 +274,13 @@ const AI = {
 
 // === GAME LOGIC ===
 const Game = {
+    // Cancellable bot-turn token; incremented whenever an in-flight bot
+    // thought must be abandoned.
+    botTurnId: 0,
+    botTimer: null,
+    // Pending ?replay= URL load; intentionally NOT cancelled by resetGame.
+    pendingReplayTimer: null,
+
     init() {
         this.loadStats();
         this.setupEventListeners();
@@ -284,27 +294,66 @@ const Game = {
         const urlParams = new URLSearchParams(window.location.search);
         const replay = urlParams.get('replay');
         if (replay) {
-            setTimeout(() => this.loadReplay(replay), 500);
+            // Tracked separately from bot timers so an early reset/mode switch
+            // cannot cancel a replay that is still loading.
+            this.pendingReplayTimer = setTimeout(() => {
+                this.pendingReplayTimer = null;
+                this.loadReplay(replay);
+            }, 500);
         }
     },
 
     loadReplay(replayStr) {
-        this.resetGame();
-        const moves = replayStr.split('').map(Number);
-        moves.forEach((moveIndex) => {
-            if (!isNaN(moveIndex) && moveIndex >= 0 && moveIndex <= 8 && GameState.board[moveIndex] === null) {
-                GameState.board[moveIndex] = GameState.currentPlayer;
-                GameState.moveHistory.push({
-                    index: moveIndex,
-                    player: GameState.currentPlayer,
-                    timestamp: Date.now()
-                });
-                GameState.currentPlayer = GameState.currentPlayer === 'X' ? 'O' : 'X';
+        // Any bot still thinking from a previous game must never write into
+        // the replayed board.
+        this.cancelBotTurn();
+        // Reset without clearing replay ownership so no bot move is scheduled.
+        this.resetGame(false);
+        GameState.replayActive = true;
+
+        let skipped = 0;
+        let applied = 0;
+        for (const char of replayStr.split('')) {
+            // Only single digits 0-8 are legal; letters, symbols and anything
+            // out of range is skipped rather than shifting later moves.
+            if (!/^[0-8]$/.test(char)) {
+                skipped++;
+                continue;
             }
-        });
-        this.checkGameOver();
+            const moveIndex = Number(char);
+            // Duplicate or already-occupied cells are skipped, never replayed
+            // onto a different position.
+            if (GameState.board[moveIndex] !== null) {
+                skipped++;
+                continue;
+            }
+            // A real game stops as soon as it is decided; ignore the rest.
+            if (GameState.isGameOver) {
+                skipped++;
+                continue;
+            }
+
+            GameState.board[moveIndex] = GameState.currentPlayer;
+            GameState.moveHistory.push({
+                index: moveIndex,
+                player: GameState.currentPlayer,
+                timestamp: Date.now()
+            });
+            GameState.currentPlayer = GameState.currentPlayer === 'X' ? 'O' : 'X';
+            applied++;
+
+            this.checkGameOver();
+        }
+
+        GameState.replayIndex = GameState.moveHistory.length - 1;
         this.updateUI();
-        this.showToast('Replay loaded!', 'success');
+
+        if (skipped > 0) {
+            this.showToast(`Replay loaded (${skipped} invalid move${skipped === 1 ? '' : 's'} skipped)!`, 'info');
+        } else {
+            this.showToast('Replay loaded!', 'success');
+        }
+        return { applied, skipped };
     },
     
     setupEventListeners() {
@@ -396,30 +445,40 @@ const Game = {
     handleCellClick(e) {
         const cell = e.target;
         const index = parseInt(cell.dataset.index);
-        
+        this.attemptHumanMove(index);
+    },
+
+    // Shared entry point for every human move (mouse, touch and keyboard).
+    attemptHumanMove(index) {
+        if (Number.isNaN(index) || index < 0 || index > 8) return;
         if (GameState.isGameOver || GameState.board[index] !== null) return;
-        
-        // In replay mode, exit replay first
-        if (GameState.replayIndex !== -1) {
+
+        // Taking over a loaded replay ends replay ownership and resumes the
+        // normal game lifecycle (including bot automation).
+        if (GameState.replayActive || GameState.replayIndex !== -1) {
+            GameState.replayActive = false;
             GameState.replayIndex = -1;
             this.updateBoard();
         }
-        
-        // Human vs Bot - only allow human moves
+
+        // Human vs Bot - only allow moves on the human's turn
         if (GameState.gameMode === 'human-vs-bot') {
             const humanPlayer = GameState.botFirst ? 'O' : 'X';
             if (GameState.currentPlayer !== humanPlayer) return;
         }
-        
-        // Bot vs Bot - don't allow human interaction
+
+        // Bot vs Bot - humans never place marks
         if (GameState.gameMode === 'bot-vs-bot') return;
-        
+
         this.makeMove(index);
     },
     
     makeMove(index) {
-        if (GameState.board[index] !== null) return;
-        
+        // Defence in depth: stale callbacks or replay-driven calls can never
+        // mutate a finished, occupied or replay-owned board.
+        if (GameState.isGameOver || GameState.replayActive) return;
+        if (index === null || index === undefined || GameState.board[index] !== null) return;
+
         // Record move
         GameState.board[index] = GameState.currentPlayer;
         GameState.moveHistory.push({
@@ -427,53 +486,95 @@ const Game = {
             player: GameState.currentPlayer,
             timestamp: Date.now()
         });
-        
+
         // Update UI
         this.updateBoard();
         AudioEngine.playMove();
         this.vibrate(50);
-        
+
         // Check win/draw
         if (this.checkGameOver()) {
             this.handleGameOver();
             return;
         }
-        
+
         // Switch player
         GameState.currentPlayer = GameState.currentPlayer === 'X' ? 'O' : 'X';
         this.updateTurnIndicator();
-        
-        // Bot move if needed
+
+        // Schedule the bot through the cancellable token system. Nothing runs
+        // while a replay owns the board.
+        if (GameState.replayActive) return;
+
         if (GameState.gameMode === 'human-vs-bot') {
             const botPlayer = GameState.botFirst ? 'X' : 'O';
             if (GameState.currentPlayer === botPlayer) {
-                this.executeBotMove();
+                this.scheduleBotTurn();
             }
         } else if (GameState.gameMode === 'bot-vs-bot') {
-            setTimeout(() => this.executeBotMove(), 800);
+            this.scheduleBotTurn(800);
         }
     },
-    
-    async executeBotMove() {
-        this.showBotThinking(true);
-        AudioEngine.playBotThinking();
-        
-        // Simulate thinking time based on difficulty
-        const thinkTime = {
+
+    // === CANCELLABLE BOT LIFECYCLE ===
+    // Every bot turn gets a token (botTurnId). Cancelling invalidates the
+    // token and clears the pending timer, so an in-flight "think" can never
+    // write to the board, switch players or leave the indicator visible.
+    cancelBotTurn() {
+        this.botTurnId++;
+        if (this.botTimer !== null) {
+            clearTimeout(this.botTimer);
+            this.botTimer = null;
+        }
+        this.showBotThinking(false);
+    },
+
+    scheduleBotTurn(delay) {
+        // Only one bot turn may be in flight at a time.
+        this.cancelBotTurn();
+
+        if (GameState.replayActive || GameState.isGameOver) return;
+        if (GameState.gameMode !== 'human-vs-bot' && GameState.gameMode !== 'bot-vs-bot') return;
+
+        const token = this.botTurnId;
+        const thinkTime = delay !== undefined ? delay : ({
             beginner: 300,
             intermediate: 600,
             advanced: 1000,
             master: 1500
-        }[GameState.difficulty] || 800;
-        
-        await new Promise(resolve => setTimeout(resolve, thinkTime));
-        
+        }[GameState.difficulty] || 800);
+
+        this.showBotThinking(true);
+        AudioEngine.playBotThinking();
+
+        this.botTimer = setTimeout(() => {
+            this.botTimer = null;
+            this.runBotMove(token);
+        }, thinkTime);
+    },
+
+    runBotMove(token) {
+        // A reset, mode/difficulty switch, replay load or undo invalidated
+        // this turn while it was in flight.
+        if (token !== this.botTurnId) return;
+        if (GameState.replayActive || GameState.isGameOver) {
+            this.showBotThinking(false);
+            return;
+        }
+
         const boardCopy = [...GameState.board];
         const move = AI.getBestMove(boardCopy, GameState.difficulty, GameState.currentPlayer);
-        
+
+        // Re-check after the (synchronous) AI computation; state may have
+        // changed via a nested event loop tick in some environments.
+        if (token !== this.botTurnId || GameState.replayActive || GameState.isGameOver) {
+            this.showBotThinking(false);
+            return;
+        }
+
         this.showBotThinking(false);
-        
-        if (move !== null) {
+
+        if (move !== null && GameState.board[move] === null) {
             this.makeMove(move);
         }
     },
@@ -516,6 +617,7 @@ const Game = {
     
     handleGameOver() {
         clearInterval(GameState.timerInterval);
+        this.cancelBotTurn();
         
         if (GameState.winner) {
             this.drawWinningLine();
@@ -648,25 +750,48 @@ const Game = {
     },
     
     undoMove() {
-        if (GameState.moveHistory.length === 0 || GameState.isGameOver) return;
-        
-        // Exit replay mode if active
-        if (GameState.replayIndex !== -1) {
-            GameState.replayIndex = -1;
-        }
-        
+        // Undo always works from the real move history, never from the replay
+        // snapshot currently on screen.
+        if (GameState.moveHistory.length === 0) return;
+
+        const inReplay = GameState.replayActive || GameState.replayIndex !== -1;
+        // Outside a replay, finished games are locked as before. Replays still
+        // allow undoing recorded moves.
+        if (!inReplay && GameState.isGameOver) return;
+
+        // A bot mid-thought for the turn being undone must not land afterwards.
+        this.cancelBotTurn();
+
         const lastMove = GameState.moveHistory.pop();
         GameState.board[lastMove.index] = null;
         GameState.currentPlayer = lastMove.player;
-        
+
+        if (GameState.isGameOver) {
+            GameState.isGameOver = false;
+            GameState.winner = null;
+            GameState.winningLine = null;
+            document.getElementById('winningLine').classList.remove('show');
+        }
+
+        if (inReplay) {
+            // Keep viewing the replay at its new tip; replay ownership stays
+            // active so the bot remains paused until the user takes over.
+            GameState.replayIndex = GameState.moveHistory.length - 1;
+        } else {
+            GameState.replayIndex = -1;
+        }
+
         this.updateBoard();
         this.updateTurnIndicator();
+        this.updateUI();
         AudioEngine.playMove();
     },
-    
-    resetGame() {
+
+    resetGame(clearReplay = true) {
+        // Invalidate any in-flight bot thinking before wiping the board.
+        this.cancelBotTurn();
         clearInterval(GameState.timerInterval);
-        
+
         GameState.board = Array(9).fill(null);
         GameState.currentPlayer = 'X';
         GameState.isGameOver = false;
@@ -675,18 +800,24 @@ const Game = {
         GameState.moveHistory = [];
         GameState.elapsedTime = 0;
         GameState.replayIndex = -1;
-        
+        if (clearReplay) {
+            GameState.replayActive = false;
+        }
+
         document.getElementById('winningLine').classList.remove('show');
-        
+
         this.updateBoard();
         this.updateTurnIndicator();
         this.startTimer();
-        
+
+        // Replay ownership pauses all bot automation until takeover/reset.
+        if (GameState.replayActive) return;
+
         // If bot plays first
         if (GameState.gameMode === 'human-vs-bot' && GameState.botFirst) {
-            setTimeout(() => this.executeBotMove(), 500);
+            this.scheduleBotTurn(500);
         } else if (GameState.gameMode === 'bot-vs-bot') {
-            setTimeout(() => this.executeBotMove(), 500);
+            this.scheduleBotTurn(500);
         }
     },
     
@@ -1080,9 +1211,7 @@ const Game = {
         // Number keys 1-9 for direct cell selection
         if (e.key >= '1' && e.key <= '9') {
             const index = parseInt(e.key) - 1;
-            if (GameState.board[index] === null) {
-                this.makeMove(index);
-            }
+            this.attemptHumanMove(index);
         }
         
         // U for undo

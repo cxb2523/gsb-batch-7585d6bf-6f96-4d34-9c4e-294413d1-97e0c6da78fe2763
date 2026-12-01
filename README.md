@@ -148,6 +148,8 @@ The replay format is a sequence of digits from `0` through `8`, where each digit
 6 7 8
 ```
 
+Each character is validated independently. Any character that is not a digit from `0` through `8`, any cell that was already filled by an earlier move (duplicates), and any move that would occur after the game has already been decided are skipped rather than shifting the positions of later moves. A toast reports how many entries were skipped. While a replay owns the board, bot automation stays paused until the replay is reset or the user clicks an empty cell to take over the match; resetting, switching game mode or difficulty, or undoing while a bot is mid-thought always cancels the pending bot move, hides the thinking indicator, and prevents the stale move from writing to the board.
+
 Keyboard controls are available when a board cell is focused:
 
 | Key | Action |
@@ -246,6 +248,13 @@ test -f index.html && test -f style.css && test -f app.js
 ```
 
 For manual validation, serve the project locally and exercise each active game mode, bot difficulty, reset and undo controls, replay navigation, theme selection, local persistence, and share behavior in a supported browser.
+
+A dependency-free Node verification harness lives outside the static site in the `../verify` directory, so it is never published. It loads the real `app.js` inside a minimal DOM shim with deterministic timers and covers the bot lifecycle and replay data flow: normal human-vs-bot replies, resetting while the bot thinks, loading a replay while the bot thinks, illegal/duplicate replay entries, undo and share based on the real move history, mode/difficulty cancellation, board-click takeover, and bot-vs-bot chain cancellation.
+
+```bash
+node ../verify/run-tests.js   # lifecycle and replay acceptance scenarios
+node ../verify/smoke-http.js  # static server smoke test for page and replay URLs
+```
 
 ---
 
