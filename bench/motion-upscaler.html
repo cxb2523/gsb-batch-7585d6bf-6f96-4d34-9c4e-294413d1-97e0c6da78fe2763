@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <title>Upscaler motion probe</title>
+        <!-- No favicon request: its 404 would read as an error in the meters' browser logs. -->
+        <link rel="icon" href="data:," />
+        <style>
+            html,
+            body {
+                margin: 0;
+                background: #000;
+            }
+        </style>
+    </head>
+    <body>
+        <!-- Driven by scripts/measure-motion-upscaler.mjs and measure-motion-stability.mjs. -->
+        <script type="module" src="/src/probes/motionUpscaler.ts"></script>
+    </body>
+</html>
