@@ -1,0 +1,31 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+.DS_Store
+dist
+dist-ssr
+coverage
+*.local
+
+# Editor directories and files
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+*.tsbuildinfo
+
+# Auto-generated type declarations from NuxtUI
+auto-imports.d.ts
+components.d.ts
+
+# Generated glTF model files (from dependency `@todde.tv/gltf-type-toolkit`)
+*.gltf.d.ts
+*.gltf.js

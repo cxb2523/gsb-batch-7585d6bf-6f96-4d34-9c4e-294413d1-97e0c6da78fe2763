@@ -1,0 +1,19 @@
+@import 'tailwindcss';
+@import '@nuxt/ui';
+
+@plugin "@iconify/tailwind4" {
+  prefix: 'icon';
+}
+
+html,
+body {
+  @apply h-screen;
+}
+
+body {
+  @apply flex flex-col;
+}
+
+#app {
+  @apply flex flex-col h-full;
+}
