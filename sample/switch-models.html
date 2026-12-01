@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN" dir="ltr">
+    <head>
+        <title>Reall3dViewer · 连续切换模型状态隔离样例</title>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no" />
+        <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+        <link rel="icon" href="/favicon.ico" />
+        <style>
+            html,
+            body {
+                margin: 0;
+                height: 100%;
+                overflow: hidden;
+                background: #05070d;
+                font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+                color: #dfe7ff;
+            }
+            #gsviewer {
+                position: fixed;
+                inset: 0;
+            }
+            #panel {
+                position: fixed;
+                top: 12px;
+                left: 12px;
+                width: 330px;
+                max-height: calc(100vh - 24px);
+                overflow: auto;
+                z-index: 10000;
+                background: rgba(10, 16, 32, 0.82);
+                border: 1px solid rgba(120, 160, 255, 0.35);
+                border-radius: 12px;
+                padding: 12px 14px;
+                backdrop-filter: blur(8px);
+                box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+                font-size: 13px;
+                line-height: 1.5;
+            }
+            #panel h1 {
+                font-size: 15px;
+                margin: 0 0 4px;
+                color: #9ec1ff;
+            }
+            #panel .sub {
+                color: #8fa0c8;
+                font-size: 12px;
+                margin-bottom: 10px;
+            }
+            .row {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 6px;
+                margin: 6px 0;
+            }
+            button {
+                appearance: none;
+                border: 1px solid rgba(120, 160, 255, 0.45);
+                background: linear-gradient(180deg, rgba(64, 110, 220, 0.55), rgba(40, 70, 160, 0.55));
+                color: #eef3ff;
+                border-radius: 8px;
+                padding: 6px 10px;
+                font-size: 12.5px;
+                cursor: pointer;
+            }
+            button:hover {
+                border-color: #8fb4ff;
+                background: linear-gradient(180deg, rgba(84, 134, 255, 0.7), rgba(52, 88, 190, 0.7));
+            }
+            button:disabled {
+                opacity: 0.45;
+                cursor: default;
+            }
+            button.primary {
+                border-color: #67e8f9;
+                background: linear-gradient(180deg, rgba(14, 165, 233, 0.6), rgba(30, 64, 175, 0.6));
+            }
+            label.opt {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                margin-right: 10px;
+                white-space: nowrap;
+            }
+            select,
+            input[type='number'] {
+                background: #0b1226;
+                color: #dfe7ff;
+                border: 1px solid rgba(120, 160, 255, 0.4);
+                border-radius: 6px;
+                padding: 3px 6px;
+                font-size: 12px;
+            }
+            #hud {
+                margin-top: 8px;
+                border-top: 1px dashed rgba(120, 160, 255, 0.3);
+                padding-top: 8px;
+                font-family: Consolas, monospace;
+                font-size: 11.5px;
+            }
+            #hud .kv {
+                display: flex;
+                justify-content: space-between;
+                gap: 8px;
+            }
+            #hud .kv b {
+                color: #7ef0c0;
+                font-weight: 600;
+            }
+            .bar {
+                height: 6px;
+                background: rgba(255, 255, 255, 0.12);
+                border-radius: 4px;
+                overflow: hidden;
+                margin: 2px 0 6px;
+            }
+            .bar > i {
+                display: block;
+                height: 100%;
+                width: 0%;
+                border-radius: 4px;
+            }
+            #barVr > i {
+                background: linear-gradient(90deg, #22d3ee, #60a5fa);
+            }
+            #barLr > i {
+                background: linear-gradient(90deg, #f472b6, #a78bfa);
+            }
+            #traceCanvas {
+                width: 100%;
+                height: 72px;
+                border-radius: 8px;
+                background: rgba(0, 0, 0, 0.35);
+                margin-top: 6px;
+            }
+            #log {
+                margin-top: 8px;
+                max-height: 132px;
+                overflow: auto;
+                background: rgba(0, 0, 0, 0.35);
+                border-radius: 8px;
+                padding: 6px 8px;
+                font-family: Consolas, monospace;
+                font-size: 11px;
+                color: #a9b8e0;
+            }
+            #log div {
+                white-space: pre-wrap;
+                word-break: break-all;
+            }
+            #log .ok {
+                color: #7ef0c0;
+            }
+            #log .warn {
+                color: #fbbf24;
+            }
+            #badge {
+                position: fixed;
+                right: 14px;
+                top: 14px;
+                z-index: 10000;
+                background: rgba(10, 16, 32, 0.82);
+                border: 1px solid rgba(120, 160, 255, 0.35);
+                border-radius: 999px;
+                padding: 8px 16px;
+                font-size: 13px;
+                color: #cfe0ff;
+            }
+            #badge b {
+                color: #67e8f9;
+            }
+            .hint {
+                color: #7f8db5;
+                font-size: 11.5px;
+                margin-top: 6px;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="gsviewer"></div>
+
+        <div id="badge">当前模型：<b id="badgeModel">—</b> · 会话代次 <b id="badgeGen">0</b></div>
+
+        <div id="panel">
+            <h1>连续切换 · 渲染状态隔离样例</h1>
+            <div class="sub">
+                两个本地微型 .splat（A 暖球 / B 冷立方）交替加载，验证旧过渡循环停止、新过渡重新开始、水印与 options 随新模型收敛。
+            </div>
+
+            <div class="row">
+                <button id="btnA" class="primary">加载模型 A（暖橙球体）</button>
+                <button id="btnB" class="primary">加载模型 B（冷蓝立方体）</button>
+            </div>
+            <div class="row">
+                <button id="btnAuto">自动交替 A ⇄ B</button>
+                <button id="btnRace">A 过渡中立即切 B（竞态）</button>
+            </div>
+            <div class="row">
+                <button id="btnRecreate">dispose() 后重建 Viewer</button>
+                <button id="btnClearLog">清空日志</button>
+            </div>
+
+            <div class="row" style="border-top: 1px dashed rgba(120, 160, 255, 0.3); padding-top: 8px">
+                <label class="opt">质量
+                    <select id="qSelect">
+                        <option value="1">L1</option>
+                        <option value="3">L3</option>
+                        <option value="5" selected>L5 默认</option>
+                        <option value="7">L7</option>
+                        <option value="9">L9</option>
+                    </select>
+                </label>
+                <label class="opt">排序
+                    <select id="stSelect">
+                        <option value="1" selected>Default1</option>
+                        <option value="2">Radial2</option>
+                        <option value="2010">Zdepth2010</option>
+                        <option value="2011">Zdepth2011</option>
+                    </select>
+                </label>
+            </div>
+            <div class="row">
+                <label class="opt"><input type="checkbox" id="pmCheck" checked /> 点云模式</label>
+                <label class="opt"><input type="checkbox" id="disableCheck" /> 禁用加载过渡</label>
+                <button id="btnApplyOpts">应用 viewer.options()</button>
+            </div>
+
+            <div id="hud">
+                <div class="kv"><span>seq / gen</span><b id="hudSeq">-</b></div>
+                <div class="kv"><span>watermark（缓存）</span><b id="hudWm">-</b></div>
+                <div class="kv"><span>pointMode uniform</span><b id="hudPm">-</b></div>
+                <div class="kv"><span>shDegree uniform</span><b id="hudSh">-</b></div>
+                <div class="kv"><span>quality / sort</span><b id="hudQst">-</b></div>
+                <div class="kv"><span>disableTransition</span><b id="hudDis">-</b></div>
+                <div class="kv"><span>currentVisibleRadius</span><b id="hudVr">-</b></div>
+                <div class="bar" id="barVr"><i></i></div>
+                <div class="kv"><span>currentLightRadius</span><b id="hudLr">-</b></div>
+                <div class="bar" id="barLr"><i></i></div>
+                <canvas id="traceCanvas" width="620" height="72"></canvas>
+                <div class="hint">曲线：青=currentVisibleRadius（圆圈扩大），紫=currentLightRadius（光圈扫过）；竖线=切换边界。观察每次切换后曲线是否从 0 重新爬升、旧曲线是否戛然而止。</div>
+            </div>
+
+            <div id="log"></div>
+        </div>
+
+        <script type="module" src="./switch-models.ts"></script>
+    </body>
+</html>

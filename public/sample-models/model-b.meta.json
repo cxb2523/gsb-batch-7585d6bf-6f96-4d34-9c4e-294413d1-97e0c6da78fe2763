@@ -1,0 +1,8 @@
+{
+  "name": "Frost-Cube-B",
+  "watermark": "MODEL-B",
+  "showWatermark": true,
+  "qualityLevel": 5,
+  "sortType": 1,
+  "_sample": "local switch-models fixture B (cool cube)"
+}

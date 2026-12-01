@@ -48,6 +48,7 @@ import {
     OnStartLodShown,
     SplatUpdateMaxDistSq,
     IsMotionDegrade,
+    SplatLoadSessionReset,
 } from '../../events/EventConstants';
 import { SplatMeshOptions } from './SplatMeshOptions';
 import { ModelOptions } from '../../modeldata/ModelOptions';
@@ -59,6 +60,7 @@ import { QualityLevels, SortTypes } from '../../utils/GlobalConstants';
 import { AudioText, AudioTextOptions } from '../media/AudioText';
 import { setupAllEventsSplatMesh } from '../../scene/SetupAllEvents';
 import { Reall3dViewerOptions } from '../../viewer/Reall3dViewerOptions';
+import { LoadBaseline, getTransitionSession } from './TransitionSession';
 
 /**
  * Gaussian splatting mesh
@@ -71,6 +73,12 @@ export class SplatMesh extends Mesh {
     private opts: SplatMeshOptions;
     private audioText: AudioText;
     public boundBox: BoundBox;
+    /**
+     * 跨模型切换保持的“显式配置基线”：构造参数与 options() 写入的值。
+     * 每轮加载的过渡起点（点云模式 / 是否禁用过渡）从该基线与新 meta 重新收敛，
+     * 不沿用上一轮过渡动画运行期间被改写的 opts 运行时值。
+     */
+    private loadBaseline: LoadBaseline;
 
     /**
      * 构造函数
@@ -86,8 +94,15 @@ export class SplatMesh extends Mesh {
 
         const opts: SplatMeshOptions = initSplatMeshOptions(options); // 默认参数校验设定
         const camera = (opts.camera || opts.controls?.object) as PerspectiveCamera;
+        this.loadBaseline = {
+            pointcloudMode: opts.pointcloudMode !== false, // initSplatMeshOptions 已为小场景默认 true
+            disableTransitionEffectOnLoad: !!opts.disableTransitionEffectOnLoad,
+        };
         on(GetOptions, () => opts);
         on(GetMeta, () => that.meta);
+        // 质量级别始终返回“当前配置”的级别（options()/viewer.options() 会更新 opts.qualityLevel），
+        // 避免每次 addModel 重复注册单 handler 失败后，排序 worker 一直读到旧模型 meta 的级别
+        on(GetRenderQualityLevel, () => opts.qualityLevel || that.meta?.qualityLevel || QualityLevels.Default5);
         on(GetCanvas, () => opts.renderer.domElement);
         on(GetCamera, () => camera);
         on(GetCameraFov, () => camera.fov);
@@ -114,6 +129,9 @@ export class SplatMesh extends Mesh {
         on(OnSmallSceneShowDone, () => (isSmallSceneShowDone = true), true);
         on(OnSmallSceneShowDone, () => setTimeout(() => that.audioText?.opts.autoPlay && !that.audioText?.opts.position && that.audioText?.play(), 5000), true);
         on(OnStartLodShown, () => setTimeout(() => that.audioText?.opts.autoPlay && !that.audioText?.opts.position && that.audioText?.play(), 5000), true);
+        // 新模型加载会话开始：“上一轮已显示完成”的一次性标志必须复位，
+        // 否则新模型会被当作已完成而跳过部分后期收敛逻辑
+        on(SplatLoadSessionReset, () => (isSmallSceneShowDone = false), true);
 
         setupAllEventsSplatMesh(events);
 
@@ -195,11 +213,18 @@ export class SplatMesh extends Mesh {
         const thisOpts = that.opts;
 
         if (opts) {
-            opts.pointcloudMode !== undefined && !fire(SplatUpdatePointMode, opts.pointcloudMode) && (thisOpts.pointcloudMode = opts.pointcloudMode);
+            if (opts.pointcloudMode !== undefined) {
+                // 显式 options 写入成为后续加载会话的基线；过渡动画内部改模式不走这里
+                that.loadBaseline.pointcloudMode = !!opts.pointcloudMode;
+                !fire(SplatUpdatePointMode, opts.pointcloudMode) && (thisOpts.pointcloudMode = opts.pointcloudMode);
+            }
             opts.lightFactor !== undefined && fire(SplatUpdateLightFactor, opts.lightFactor);
             opts.qualityLevel !== undefined && (thisOpts.qualityLevel = opts.qualityLevel) && fire(OnQualityLevelChanged);
             !thisOpts.mapMode && opts.sortType !== undefined && (thisOpts.sortType = opts.sortType) && fire(WorkerUpdateParams);
-            opts.disableTransitionEffectOnLoad !== undefined && (thisOpts.disableTransitionEffectOnLoad = opts.disableTransitionEffectOnLoad);
+            if (opts.disableTransitionEffectOnLoad !== undefined) {
+                that.loadBaseline.disableTransitionEffectOnLoad = !!opts.disableTransitionEffectOnLoad;
+                thisOpts.disableTransitionEffectOnLoad = opts.disableTransitionEffectOnLoad;
+            }
 
             fire(NotifyViewerNeedUpdate);
         }
@@ -237,9 +262,13 @@ export class SplatMesh extends Mesh {
             }
         }
 
-        that.events.on(GetRenderQualityLevel, () => meta.qualityLevel || QualityLevels.Default5);
-
         that.meta = meta;
+        // 开始新的加载会话：停止旧模型遗留的过渡循环/定时器/光圈进程，
+        // 并让水印、点云模式、过渡开关等状态随新模型重新收敛（必须在派发加载前）
+        that.events.fire(SplatLoadSessionReset, meta, that.loadBaseline);
+
+        // 释放上一模型的音频对象，避免旧实例状态残留
+        that.audioText?.dispose?.();
         const atOpts: AudioTextOptions = { autoPlay: meta.audio?.autoPlay, mp3: meta.audio?.mp3, textDurations: meta.audio?.textDurations };
         if (meta.audio?.position) {
             atOpts.event = that.events;
@@ -293,6 +322,8 @@ export class SplatMesh extends Mesh {
         fire(WorkerDispose);
         fire(SplatDataManagerDispose);
         fire(SplatMeshDispose);
+        // 停止该实例所有受会话管理的过渡循环/定时器
+        getTransitionSession(that.events).dispose();
 
         that.events.clear();
         that.events = null;

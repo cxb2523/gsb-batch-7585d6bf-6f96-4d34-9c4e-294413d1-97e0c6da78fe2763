@@ -59,7 +59,6 @@ import {
     SplatUpdateCurrentLightRadius,
     IsBigSceneMode,
     SplatMeshSwitchDisplayMode,
-    RunLoopByFrame,
     IsPointcloudMode,
     SplatMeshCycleZoom,
     IsSmallSceneRenderDataReady,
@@ -104,8 +103,11 @@ import {
     NotifyWkA09SglTextureReady,
     SplatUpdateMaxDistSq,
     IsMotionDegrade,
+    SplatLoadSessionReset,
 } from '../../events/EventConstants';
 import { SplatMeshOptions, TransitionEffects } from './SplatMeshOptions';
+import { LoadBaseline, getTransitionSession } from './TransitionSession';
+import type { Reall3dViewerOptions } from '../../viewer/Reall3dViewerOptions';
 import {
     VarActiveFlagValue,
     VarBigSceneMode,
@@ -175,6 +177,11 @@ export function setupSplatMesh(events: Events) {
     let disposed = false;
     const on = (key: number, fn?: Function, multiFn?: boolean): Function | Function[] => events.on(key, fn, multiFn);
     const fire = (key: number, ...args: any): any => events.fire(key, ...args);
+
+    // 按“加载会话”隔离的过渡动画生命周期管理：切换模型时统一作废旧循环/定时器
+    const transition = getTransitionSession(events);
+    // 屏幕中心过渡（非 ModelCenterCirccle）的延迟切换定时器
+    let screenCenterTimer: ReturnType<typeof setTimeout> | null = null;
 
     let maxRenderCount: number = 0;
     let maxRadius: number = 0;
@@ -348,12 +355,43 @@ export function setupSplatMesh(events: Events) {
 
         let isLastEmpty: boolean = false;
         let lastLayer = 0;
+        // 同一 SplatMesh 实例连续 addModel 时，外层会话重置事件也会通知到材质内部：
+        // 复位分块上传游标与空数据标志，并恢复被 OnSmallSceneShowDone 清空的纹理 CPU 备份，
+        // 否则新模型的纹理上传会因 image.data=null 抛错或因 lastLayer 只增不减而跳过图层，
+        // 画面会残留上一个模型（旧模型污染新模型）。
+        on(
+            SplatLoadSessionReset,
+            () => {
+                lastLayer = 0;
+                isLastEmpty = false;
+                const restoreBacking = (tex: DataArrayTexture) => {
+                    if (!tex) return;
+                    const img: any = tex.image || {};
+                    if (!img.data) {
+                        const w = img.width || texwidth || 1;
+                        const h = img.height || texheightary || 1;
+                        const d = img.depth || texdepth || 1;
+                        img.data = new Uint32Array(w * h * d * 4);
+                    }
+                };
+                restoreBacking(dataTexture0);
+                restoreBacking(dataTexture1);
+            },
+            true,
+        );
         on(SplatUpdateSglTexture, async (texture: SplatTexdata) => {
             if (isLastEmpty && !texture.renderSplatCount) return; // 小场景，不要重复提交空数据
             isLastEmpty = !texture.renderSplatCount;
 
             const dataArray = texture.texdata;
             const dataTexture = dataTexture0;
+            // 双保险：上一轮展示完成可能已清空 image.data，确保存在可写备份再写入
+            if (!dataTexture.image.data) {
+                const img: any = dataTexture.image || {};
+                img.data = new Uint32Array(
+                    (img.width || texwidth) * (img.height || texheightary) * (img.depth || texdepth) * 4,
+                );
+            }
             dataTexture.image.data.set(dataArray);
 
             const maxLayer = Math.min(Math.ceil((texture.visibleSplatCount * 32) / (texwidth * texheightary * 16)), texdepth);
@@ -379,6 +417,12 @@ export function setupSplatMesh(events: Events) {
             const dataArray = texture.texdata;
             texture.texdata = null;
             const dataTexture = texture.index ? dataTexture1 : dataTexture0;
+            if (!dataTexture.image.data) {
+                const img: any = dataTexture.image || {};
+                img.data = new Uint32Array(
+                    (img.width || texwidth) * (img.height || texheightary) * (img.depth || texdepth) * 4,
+                );
+            }
             dataTexture.image.data.set(dataArray);
 
             const maxLayer = Math.ceil((texture.renderSplatCount * 32) / (texwidth * texheightary * 16));
@@ -681,11 +725,65 @@ export function setupSplatMesh(events: Events) {
     on(SplatMeshDispose, () => {
         disposed = true;
         window.removeEventListener('resize', resize);
+        if (screenCenterTimer) {
+            clearTimeout(screenCenterTimer);
+            screenCenterTimer = null;
+        }
+        transition.dispose();
         fire(SplatGeometryDispose);
         fire(SplatMaterialDispose);
     });
 
     let lastLevel = -1;
+    // 新模型加载会话重置：旧过渡循环已由 TransitionSession 换代作废，
+    // 这里把渲染状态（半径 / 点云模式 / 过渡开关 / 水印 / 质量去重）收敛到新模型。
+    // 注意：SplatMesh 构造函数与 SetupDataManager 也以 multiFn=true 注册了同一事件，
+    // 这里必须同样使用多 handler 模式，否则 Events 会因类型冲突丢弃本处理。
+    on(
+        SplatLoadSessionReset,
+        (meta?: MetaData, baseline?: LoadBaseline) => {
+            transition.beginLoad();
+            if (screenCenterTimer) {
+                transition.clearSessionTimeout(screenCenterTimer);
+                screenCenterTimer = null;
+            }
+            // 停掉所有模型中心光圈进程（含上一模型遗留、仍在推进 currentLightRadius 的）
+            while (arySwitchProcess.length) arySwitchProcess.pop().stop = true;
+
+            // 光圈半径 uniform 立即归零，避免旧值在新模型首帧残留
+            fire(SplatUpdateCurrentVisibleRadius, 0);
+            fire(SplatUpdateCurrentLightRadius, 0);
+
+            // 运动降质的质量级别去重复位，使新模型重新应用 qualityLevel 对应的像素/SH 参数
+            lastLevel = -1;
+
+            const opts: SplatMeshOptions = fire(GetOptions);
+            const startPointMode: boolean =
+                meta && meta.pointcloudMode !== undefined ? !!meta.pointcloudMode : !!baseline?.pointcloudMode;
+            const disableTransition: boolean =
+                meta && meta.disableTransitionEffectOnLoad !== undefined
+                    ? !!meta.disableTransitionEffectOnLoad
+                    : !!baseline?.disableTransitionEffectOnLoad;
+            const showWatermark: boolean = !!(meta && meta.showWatermark);
+
+            // 直接收敛配置（material 内的事件 handler 可能在首次加载时尚未注册）
+            opts.pointcloudMode = startPointMode;
+            opts.disableTransitionEffectOnLoad = disableTransition;
+            opts.showWatermark = showWatermark;
+
+            // 同步 viewer 侧 options，保证 viewer.options() 与外部读取到的是新模型的收敛值
+            const viewerOpts = opts.viewerEvents?.fire(GetOptions) as Reall3dViewerOptions | undefined;
+            if (viewerOpts) {
+                viewerOpts.pointcloudMode = startPointMode;
+                viewerOpts.disableTransitionEffectOnLoad = disableTransition;
+            }
+
+            // handler 已注册时（连续切换的常态）立即同步 uniform；未注册时由 CreateSplatMesh/Uniforms 初始化读取 opts
+            fire(SplatUpdatePointMode, startPointMode);
+            fire(SplatUpdateShowWaterMark, showWatermark);
+        },
+        true,
+    );
     on(OnQualityLevelChanged, (downLevel = 0) => {
         if (!fire(IsSplatMeshCreated)) return;
         if (downLevel) {
@@ -725,7 +823,7 @@ export function setupSplatMesh(events: Events) {
     on(SplatMeshCycleZoom, async () => {
         if (fire(IsBigSceneMode)) return; // 大场景模式不支持
 
-        // 不需要这个特效时跳过
+        // 不需要这个特效时跳过（禁用状态已在会话重置时按新模型/基线收敛到 opts）
         const opts: SplatMeshOptions = fire(GetOptions);
         if (opts.disableTransitionEffectOnLoad) return fire(SplatUpdateCurrentVisibleRadius, 0);
 
@@ -736,11 +834,11 @@ export function setupSplatMesh(events: Events) {
         let startTime: number = 0;
         fire(SplatUpdateCurrentVisibleRadius, currentVisibleRadius);
 
-        fire(
-            RunLoopByFrame,
-            () => {
-                if (disposed) return;
-
+        // 循环绑定当前加载会话：切换模型触发 SplatLoadSessionReset 换代后，
+        // 旧回调在首行即短路，绝不再推进新模型的 currentVisibleRadius
+        transition.runFrameLoop(events, {
+            div: 3,
+            run: () => {
                 currentVisibleRadius += (currentMaxRadius - currentVisibleRadius) * stepRate;
                 fire(SplatUpdateCurrentVisibleRadius, currentVisibleRadius);
 
@@ -759,9 +857,8 @@ export function setupSplatMesh(events: Events) {
                     stepRate = Math.min(stepRate * 1.05, 0.1);
                 }
             },
-            () => !disposed && !stop,
-            3,
-        );
+            continue: () => !disposed && !stop,
+        });
     });
 
     // 切换渲染模式（0:正常模式，1:点云模式），相互排挤，最后调用的优先响应
@@ -771,15 +868,15 @@ export function setupSplatMesh(events: Events) {
         const opts: SplatMeshOptions = fire(GetOptions);
         fire(SplatUpdateTransitionEffect, opts.transitionEffect); // 设定特效类型
         if (opts.transitionEffect === TransitionEffects.ModelCenterCirccle) {
-            // 以模型中心过渡
-            while (arySwitchProcess.length) arySwitchProcess.pop().stop = true; // 已有的都停掉
+            // 以模型中心过渡：已有的光圈进程都停掉（含上一模型遗留进程）
+            while (arySwitchProcess.length) arySwitchProcess.pop().stop = true;
             const currentLightRadius = maxRadius * 0.001;
             let switchProcess = { currentPointMode: opts.pointcloudMode, stepRate: 0.0015, currentLightRadius, stop: false };
             arySwitchProcess.push(switchProcess);
 
-            fire(
-                RunLoopByFrame,
-                () => {
+            // 同样绑定加载会话：新模型会话换代或进程被取代后，旧循环不再推进 currentLightRadius
+            transition.runFrameLoop(events, {
+                run: () => {
                     if (disposed) return;
                     switchProcess.currentLightRadius += maxRadius * switchProcess.stepRate; // 动态增量
                     fire(SplatUpdateCurrentLightRadius, switchProcess.currentLightRadius);
@@ -795,13 +892,15 @@ export function setupSplatMesh(events: Events) {
                         switchProcess.stepRate *= 1.04; // 后半圈加速
                     }
                 },
-                () => !disposed && !switchProcess.stop,
-            );
+                continue: () => !disposed && !switchProcess.stop,
+            });
         } else {
             // 以屏幕中心过渡
             fire(SplatUpdatePerformanceAct, performance.now());
             fire(SplatUpdateCurrentLightRadius, 0.1);
-            setTimeout(() => {
+            if (screenCenterTimer) transition.clearSessionTimeout(screenCenterTimer);
+            screenCenterTimer = transition.setSessionTimeout(() => {
+                screenCenterTimer = null;
                 if (!disposed) {
                     fire(SplatUpdatePointMode); // 根据开始时的点云显示模式进行切换
                     fire(SplatUpdateCurrentLightRadius, 0); // 停止过渡
@@ -854,7 +953,7 @@ export function setupSplatMesh(events: Events) {
             [VarMaxPixelDiameter]: { type: 'float', value: 1024.0 },
             [VarMinAlpha]: { type: 'float', value: 2 / 255 },
             [VarWaterMarkColor]: { type: 'v4', value: new Vector4(1, 1, 0, 0.5) },
-            [VarShowWaterMark]: { type: 'bool', value: false },
+            [VarShowWaterMark]: { type: 'bool', value: !!fire(GetOptions).showWatermark },
             [VarUseSimilarExp]: { type: 'bool', value: true },
             [VarMaxDistSq]: { type: 'float', value: 4.0 },
             [VarFlagValue]: { type: 'uint', value: 1 },

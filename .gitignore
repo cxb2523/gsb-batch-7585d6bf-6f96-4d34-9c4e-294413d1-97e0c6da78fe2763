@@ -3,3 +3,6 @@
 /**/build/
 /**/node_modules/
 /public/testdata/
+# Playwright 运行产物（trace/截图/HTML 报告）
+/test-results/
+/playwright-report/

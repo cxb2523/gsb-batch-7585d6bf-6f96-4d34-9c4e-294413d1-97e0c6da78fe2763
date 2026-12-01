@@ -1,0 +1,8 @@
+{
+  "name": "Aurora-Sphere-A",
+  "watermark": "MODEL-A",
+  "showWatermark": true,
+  "qualityLevel": 5,
+  "sortType": 1,
+  "_sample": "local switch-models fixture A (warm sphere)"
+}

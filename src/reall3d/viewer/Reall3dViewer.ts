@@ -101,6 +101,12 @@ export class Reall3dViewer {
     private splatMesh: SplatMesh;
     private events: Events;
     private metaMatrix: Matrix4;
+    /** 当前模型/场景元数据（跨多次 addModel 复用同一事件总线时的可变持有） */
+    private currentMeta: MetaData = {};
+    /** 当前元数据原始字符串（$api.getOrignMetaString 使用） */
+    private currentOriginMetaString: string = '';
+    /** 本地拖拽事件句柄，dispose 时移除，避免已销毁实例继续响应 */
+    private dropListeners: { dragover: (e: DragEvent) => void; drop: (e: DragEvent) => void } | null = null;
 
     public needUpdate: boolean = true;
 
@@ -112,6 +118,9 @@ export class Reall3dViewer {
 
     private init(opts: Reall3dViewerOptions) {
         const that = this;
+        // reset() 会复用同一 viewer 实例重新 init；清掉上一轮元数据持有
+        that.currentMeta = {};
+        that.currentOriginMetaString = '';
         opts.position = opts.position ? [...opts.position] : [0, -5, 15];
         opts.lookAt = opts.lookAt ? [...opts.lookAt] : [0, 0, 0];
         opts.lookUp = opts.lookUp ? [...opts.lookUp] : [0, -1, 0];
@@ -133,6 +142,10 @@ export class Reall3dViewer {
         const fire = (key: number, ...args: any): any => events.fire(key, ...args);
 
         on(GetMetaMatrix, () => that.metaMatrix);
+        // 只注册一次，内部读取可变持有；重复 addModel 时更新持有即可，
+        // 避免 Events 单 handler 重复注册被丢弃导致一直返回旧模型 meta
+        on(GetMeta, () => that.currentMeta);
+        on(GetOrignMetaString, () => that.currentOriginMetaString);
         on(GetOptions, () => opts);
         on(GetCanvas, () => renderer.domElement);
         on(GetRenderer, () => renderer);
@@ -253,13 +266,15 @@ export class Reall3dViewer {
      */
     private enableDropLocalFile(): void {
         const that = this;
-        document.addEventListener('dragover', function (e) {
+        const dragover = function (e: DragEvent) {
             e.preventDefault();
             e.stopPropagation();
-        });
-        document.addEventListener('drop', async function (e) {
+        };
+        const drop = async function (e: DragEvent) {
             e.preventDefault();
             e.stopPropagation();
+            // 实例已销毁（dispose 后）不再响应拖拽，避免已销毁实例被复活/串状态
+            if (that.disposed) return;
             globalEv.fire(StopBgAudio);
             let file = e.dataTransfer.files[0];
             if (!file) return;
@@ -309,10 +324,13 @@ export class Reall3dViewer {
                 await that.addScene(url);
             } else {
                 await that.addModel({ url, format });
-                that.events.fire(FocusAabbCenter);
+                that.events?.fire(FocusAabbCenter);
             }
             URL.revokeObjectURL(url);
-        });
+        };
+        document.addEventListener('dragover', dragover);
+        document.addEventListener('drop', drop);
+        that.dropListeners = { dragover, drop };
     }
 
     /**
@@ -385,6 +403,8 @@ export class Reall3dViewer {
                 fire(GetControls).autoRotate = opts.autoRotate;
             }
             opts.pointcloudMode !== undefined && fire(SplatSetPointcloudMode, opts.pointcloudMode);
+            // 同步写入 SplatMesh 的显式配置基线，使下一次 addModel 的加载过渡从该配置重新收敛
+            opts.pointcloudMode !== undefined && this.splatMesh?.options({ pointcloudMode: opts.pointcloudMode } as any);
             opts.lightFactor !== undefined && fire(SplatUpdateLightFactor, opts.lightFactor);
 
             opts.debugMode !== undefined && (viewOpts.debugMode = opts.debugMode);
@@ -466,6 +486,8 @@ export class Reall3dViewer {
         } else {
             meta = await genDefaultSceneMeta(sceneUrl);
         }
+        // await 期间实例可能已被 dispose（如快速切换/销毁），后续不得再触碰已清空的事件总线
+        if (that.disposed || !that.events) return;
         const orignMetaString = JSON.stringify(meta);
 
         if (!meta.url) return console.error('missing lod meta url');
@@ -482,8 +504,9 @@ export class Reall3dViewer {
         opts.viewMode = meta.viewMode;
         meta.background && (opts.background = meta.background);
         that.reset({ ...opts });
-
-        on(GetOrignMetaString, () => orignMetaString);
+        // reset 已重建事件总线并在 init 中注册了 GetMeta/GetOrignMetaString，这里更新可变持有即可
+        that.currentOriginMetaString = orignMetaString;
+        that.currentMeta = meta;
         const baseUrl = getUrl(sceneUrl, location.href);
 
         meta.player?.url && (meta.player.url = getUrl(meta.player.url, baseUrl));
@@ -496,7 +519,6 @@ export class Reall3dViewer {
         meta.bgAudio && (meta.bgAudio = getUrl(meta.bgAudio, getUrl(sceneUrl, location.href)));
         meta.audio?.mp3 && (meta.audio.mp3 = getUrl(meta.audio.mp3, getUrl(sceneUrl, location.href)));
 
-        on(GetMeta, () => meta);
         fire(OnMetaDataLoaded);
         setupPlayer(that.events);
 
@@ -567,13 +589,16 @@ export class Reall3dViewer {
                 console.warn('meta file fetch failed', e.message, modelOpts.url);
             }
         }
+        // await 期间实例可能已被 dispose（快速连续切换/销毁），后续不得再触碰已清空的事件总线
+        if (that.disposed || !that.events) return;
         const orignMetaString = JSON.stringify(meta);
-        on(GetOrignMetaString, () => orignMetaString);
+        that.currentOriginMetaString = orignMetaString;
 
         // 检查整理
         meta.showWatermark = !!meta.showWatermark; // 是否显示水印文字
-        meta.disableTransitionEffectOnLoad && that.options({ disableTransitionEffectOnLoad: true, pointcloudMode: false });
-        meta.disableTransitionEffectOnLoad && that.splatMesh.options({ pointcloudMode: false } as any);
+        // 注意：meta 中的 disableTransitionEffectOnLoad / pointcloudMode / showWatermark
+        // 不再通过持久 options 改写共享配置，而是在 splatMesh.addModel 触发的
+        // SplatLoadSessionReset 中按“新 meta + 显式配置基线”统一重新收敛，避免上一模型残留
 
         meta.url && (meta.url = getUrl(meta.url, metaUrl));
         meta.url = meta.url || modelOpts.url;
@@ -606,12 +631,10 @@ export class Reall3dViewer {
         meta.minimap && (meta.minimap.url = getUrl(meta.minimap.url, getUrl(metaUrl, location.href)));
         meta.audioMask && (meta.audioMask.audioUrl = getUrl(meta.audioMask.audioUrl, getUrl(metaUrl, location.href)));
         meta.audioMask?.audioUrl && fire(LoadCircularAudioMask, meta.audioMask);
-        meta.disableTransitionEffectOnLoad && that.options({ disableTransitionEffectOnLoad: true, pointcloudMode: false });
-        meta.disableTransitionEffectOnLoad && that.splatMesh.options({ pointcloudMode: false } as any);
         meta.bgAudio && (meta.bgAudio = getUrl(meta.bgAudio, getUrl(metaUrl, location.href)));
         meta.audio?.mp3 && (meta.audio.mp3 = getUrl(meta.audio.mp3, getUrl(metaUrl, location.href)));
 
-        on(GetMeta, () => meta);
+        that.currentMeta = meta;
         fire(OnMetaDataLoaded);
         setupPlayer(that.events);
         fire(OnSetFlyDuration, meta.flyDuration);
@@ -754,24 +777,41 @@ export class Reall3dViewer {
         const that = this;
         if (that.disposed) return;
         that.disposed = true;
-        const fire = (key: number, ...args: any): any => that.events.fire(key, ...args);
+        const fire = (key: number, ...args: any): any => that.events?.fire(key, ...args);
+
+        // 移除 document 级拖拽监听，避免已销毁实例继续接收事件或被拖拽回调复活
+        if (that.dropListeners) {
+            document.removeEventListener('dragover', that.dropListeners.dragover);
+            document.removeEventListener('drop', that.dropListeners.drop);
+            that.dropListeners = null;
+        }
 
         const renderer: WebGLRenderer = fire(GetRenderer);
-        const canvas = renderer.domElement as HTMLCanvasElement;
+        const canvas = renderer?.domElement as HTMLCanvasElement;
 
         fire(OnViewerDispose);
         fire(CommonUtilsDispose);
         fire(ViewerUtilsDispose);
-        (fire(GetControls) as CameraControls).dispose();
+        try {
+            (fire(GetControls) as CameraControls)?.dispose();
+        } catch (e) {
+            console.warn('controls dispose failed', e);
+        }
 
         fire(TraverseDisposeAndClear, fire(GetScene));
 
-        renderer.clear();
-        renderer.dispose();
+        // 停止该渲染器的动画循环，避免销毁后仍每帧回调 update / 跨实例驱动
+        try {
+            renderer?.setAnimationLoop(null);
+            renderer?.clear();
+            renderer?.dispose();
+        } catch (e) {
+            console.warn('renderer dispose failed', e);
+        }
 
-        canvas.parentElement.removeChild(canvas);
+        canvas?.parentElement?.removeChild(canvas);
         that.splatMesh = null;
-        that.events.clear();
+        that.events?.clear();
         that.events = null;
     }
 }

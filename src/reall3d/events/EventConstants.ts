@@ -506,6 +506,13 @@ export const SplatMeshCycleZoom = i++;
 export const SplatMeshDispose = i++;
 /** 切换显示模式（通常仅小场景使用） */
 export const SplatMeshSwitchDisplayMode = i++;
+/**
+ * 开始一次新的模型/场景加载会话。
+ * 每次 SplatMesh.addModel 都会触发：旧会话的过渡循环/定时器/光圈进程全部失效，
+ * 渲染状态（半径、点云模式、水印等）随新模型重新收敛。
+ * 参数：(meta?: MetaData, baseline?: LoadBaseline)
+ */
+export const SplatLoadSessionReset = i++;
 
 /** 更新包围盒数据 */
 export const SplatSetBoundBoxVisible = i++;
